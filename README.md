@@ -219,3 +219,7 @@ font (Segoe UI, Arial, Helvetica, DejaVu Sans, Liberation Sans or Noto Sans).
 The appearance preference is stored in `%APPDATA%\Sable\settings.ini` on
 Windows, `~/Library/Application Support/Sable/settings.ini` on macOS and
 `~/.config/sable/settings.ini` on Linux.
+
+## Disclaimer
+
+Also yes, this is made by AI specifically DeepSeek 4.1 Flash 12-14, this project was mainly just to test it out and it went pretty good (At least the AI isnt making the art)
