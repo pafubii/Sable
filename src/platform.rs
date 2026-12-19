@@ -1,6 +1,6 @@
-//! Small platform-specific touches: a dark standard Windows title bar (with
-//! the normal minimise / maximise / close buttons) and a starting window size
-//! that always fits the screen.
+//! Small platform-specific touches: a standard Windows title bar that follows
+//! the dark / light appearance (with the normal minimise / maximise / close
+//! buttons) and a starting window size that always fits the screen.
 
 /// Choose a comfortable starting window size. [`fit_window`] refines this once
 /// egui knows the real scale factor, so this only needs to be a sane default.
@@ -36,27 +36,58 @@ pub fn fit_window(ctx: &eframe::egui::Context) {
     }
 }
 
+/// Paint the standard Windows title bar dark or light (plus the rounded
+/// window corners and a matching hairline border on Windows 11).
+#[allow(unused_variables)]
+fn apply_dwm(hwnd: *mut core::ffi::c_void, light: bool) {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
+        unsafe {
+            // DWMWA_WINDOW_CORNER_PREFERENCE = 33, DWMWCP_ROUND = 2 (Windows 11+)
+            let pref: i32 = 2;
+            let _ = DwmSetWindowAttribute(hwnd, 33, &pref as *const i32 as *const _, 4);
+            // DWMWA_USE_IMMERSIVE_DARK_MODE = 20 (19 on older Windows 10 builds)
+            let dark: i32 = if light { 0 } else { 1 };
+            let _ = DwmSetWindowAttribute(hwnd, 20, &dark as *const i32 as *const _, 4);
+            // DWMWA_BORDER_COLOR = 34, COLORREF is 0x00BBGGRR
+            let border: u32 = if light { 0x00E0_DADA } else { 0x0031_2C2C };
+            let _ = DwmSetWindowAttribute(hwnd, 34, &border as *const u32 as *const _, 4);
+            // Windows 11: also colour the caption and its text explicitly, so the
+            // title bar really flips between dark and light while the app runs.
+            let (caption, caption_text): (u32, u32) = if light {
+                (0x00F4_F2F2, 0x001E_1A1A)
+            } else {
+                (0x0019_1717, 0x00F0_EDED)
+            };
+            let _ = DwmSetWindowAttribute(hwnd, 35, &caption as *const u32 as *const _, 4);
+            let _ = DwmSetWindowAttribute(hwnd, 36, &caption_text as *const u32 as *const _, 4);
+        }
+    }
+}
+
 #[allow(unused_variables)]
 pub fn round_window(cc: &eframe::CreationContext<'_>) {
     #[cfg(target_os = "windows")]
     {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
-
         if let Ok(handle) = cc.window_handle() {
             if let RawWindowHandle::Win32(h) = handle.as_raw() {
-                let hwnd = h.hwnd.get() as *mut core::ffi::c_void;
-                unsafe {
-                    // DWMWA_WINDOW_CORNER_PREFERENCE = 33, DWMWCP_ROUND = 2 (Windows 11+)
-                    let pref: i32 = 2;
-                    let _ = DwmSetWindowAttribute(hwnd, 33, &pref as *const i32 as *const _, 4);
-                    // DWMWA_USE_IMMERSIVE_DARK_MODE = 20
-                    let dark: i32 = 1;
-                    let _ = DwmSetWindowAttribute(hwnd, 20, &dark as *const i32 as *const _, 4);
-                    // DWMWA_BORDER_COLOR = 34, COLORREF is 0x00BBGGRR (#2C2C31)
-                    let border: u32 = 0x0031_2C2C;
-                    let _ = DwmSetWindowAttribute(hwnd, 34, &border as *const u32 as *const _, 4);
-                }
+                apply_dwm(h.hwnd.get() as *mut core::ffi::c_void, crate::theme::is_light());
+            }
+        }
+    }
+}
+
+/// Re-apply the title bar appearance after the user switches theme.
+#[allow(unused_variables)]
+pub fn set_titlebar_light(frame: &eframe::Frame, light: bool) {
+    #[cfg(target_os = "windows")]
+    {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        if let Ok(handle) = frame.window_handle() {
+            if let RawWindowHandle::Win32(h) = handle.as_raw() {
+                apply_dwm(h.hwnd.get() as *mut core::ffi::c_void, light);
             }
         }
     }

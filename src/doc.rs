@@ -24,10 +24,22 @@ pub enum BlendMode {
     Lighten,
     Add,
     Difference,
+    // Appended after the original eight so `.sbl` blend indices stay stable.
+    ColorDodge,
+    ColorBurn,
+    LinearBurn,
+    HardLight,
+    SoftLight,
+    VividLight,
+    LinearLight,
+    PinLight,
+    Subtract,
+    Divide,
+    Exclusion,
 }
 
 impl BlendMode {
-    pub const ALL: [BlendMode; 8] = [
+    pub const ALL: [BlendMode; 19] = [
         BlendMode::Normal,
         BlendMode::Multiply,
         BlendMode::Screen,
@@ -36,6 +48,17 @@ impl BlendMode {
         BlendMode::Lighten,
         BlendMode::Add,
         BlendMode::Difference,
+        BlendMode::ColorDodge,
+        BlendMode::ColorBurn,
+        BlendMode::LinearBurn,
+        BlendMode::HardLight,
+        BlendMode::SoftLight,
+        BlendMode::VividLight,
+        BlendMode::LinearLight,
+        BlendMode::PinLight,
+        BlendMode::Subtract,
+        BlendMode::Divide,
+        BlendMode::Exclusion,
     ];
 
     pub fn label(self) -> &'static str {
@@ -48,6 +71,17 @@ impl BlendMode {
             BlendMode::Lighten => "Lighten",
             BlendMode::Add => "Add",
             BlendMode::Difference => "Difference",
+            BlendMode::ColorDodge => "Color Dodge",
+            BlendMode::ColorBurn => "Color Burn",
+            BlendMode::LinearBurn => "Linear Burn",
+            BlendMode::HardLight => "Hard Light",
+            BlendMode::SoftLight => "Soft Light",
+            BlendMode::VividLight => "Vivid Light",
+            BlendMode::LinearLight => "Linear Light",
+            BlendMode::PinLight => "Pin Light",
+            BlendMode::Subtract => "Subtract",
+            BlendMode::Divide => "Divide",
+            BlendMode::Exclusion => "Exclusion",
         }
     }
 
@@ -77,6 +111,74 @@ fn blend_channel(mode: BlendMode, b: f32, s: f32) -> f32 {
         BlendMode::Lighten => b.max(s),
         BlendMode::Add => (b + s).min(1.0),
         BlendMode::Difference => (b - s).abs(),
+        // Separable modes follow the Photoshop/W3C compositing formulas, with
+        // backdrop `b` and source `s` in 0..1.
+        BlendMode::ColorDodge => {
+            if s >= 1.0 {
+                1.0
+            } else {
+                (b / (1.0 - s)).min(1.0)
+            }
+        }
+        BlendMode::ColorBurn => {
+            if s <= 0.0 {
+                0.0
+            } else {
+                1.0 - ((1.0 - b) / s).min(1.0)
+            }
+        }
+        BlendMode::LinearBurn => (b + s - 1.0).max(0.0),
+        BlendMode::HardLight => {
+            if s < 0.5 {
+                2.0 * b * s
+            } else {
+                1.0 - 2.0 * (1.0 - b) * (1.0 - s)
+            }
+        }
+        BlendMode::SoftLight => {
+            if s <= 0.5 {
+                b - (1.0 - 2.0 * s) * b * (1.0 - b)
+            } else {
+                let d = if b <= 0.25 { ((16.0 * b - 12.0) * b + 4.0) * b } else { b.sqrt() };
+                b + (2.0 * s - 1.0) * (d - b)
+            }
+        }
+        BlendMode::VividLight => {
+            if s <= 0.5 {
+                // Color burn with the source doubled.
+                let s2 = 2.0 * s;
+                if s2 <= 0.0 {
+                    0.0
+                } else {
+                    1.0 - ((1.0 - b) / s2).min(1.0)
+                }
+            } else {
+                // Color dodge with the source doubled and inverted.
+                let s2 = 2.0 * (1.0 - s);
+                if s2 <= 0.0 {
+                    1.0
+                } else {
+                    (b / s2).min(1.0)
+                }
+            }
+        }
+        BlendMode::LinearLight => (b + 2.0 * s - 1.0).max(0.0),
+        BlendMode::PinLight => {
+            if s < 0.5 {
+                b.min(2.0 * s)
+            } else {
+                b.max(2.0 * s - 1.0)
+            }
+        }
+        BlendMode::Subtract => (b - s).max(0.0),
+        BlendMode::Divide => {
+            if s <= 0.0 {
+                1.0
+            } else {
+                (b / s).min(1.0)
+            }
+        }
+        BlendMode::Exclusion => b + s - 2.0 * b * s,
     }
 }
 
@@ -988,5 +1090,53 @@ mod tests {
         assert_eq!(doc.active().pixels.get_pixel(1, 1).0, [255, 255, 255, 255]);
         doc.apply_edit(&edit, true);
         assert_eq!(doc.active().pixels.get_pixel(1, 1).0, [0, 0, 0, 255]);
+    }
+    #[test]
+    fn blend_indices_stay_stable() {
+        assert_eq!(BlendMode::ALL.len(), 19);
+        // The first eight keep their original `.sbl` indices.
+        assert_eq!(BlendMode::from_index(0), BlendMode::Normal);
+        assert_eq!(BlendMode::from_index(1), BlendMode::Multiply);
+        assert_eq!(BlendMode::from_index(6), BlendMode::Add);
+        assert_eq!(BlendMode::from_index(7), BlendMode::Difference);
+        for (i, m) in BlendMode::ALL.iter().enumerate() {
+            assert_eq!(m.index() as usize, i);
+            assert_eq!(BlendMode::from_index(i as u8), *m);
+        }
+        assert_eq!(BlendMode::from_index(200), BlendMode::Normal);
+    }
+
+    #[test]
+    fn photoshop_blend_formulas() {
+        let b = |mode: BlendMode, d: u8, s: u8| blended([d, d, d, 255], [s, s, s, 255], 1.0, mode)[0];
+        // Color Dodge: b / (1 - s); 64 over 128 -> 64 / 0.498 = 128.
+        assert!((b(BlendMode::ColorDodge, 64, 128) as i32 - 128).abs() <= 1);
+        // Dodge by white saturates; burn by black goes to black.
+        assert_eq!(b(BlendMode::ColorDodge, 100, 255), 255);
+        assert_eq!(b(BlendMode::ColorBurn, 100, 0), 0);
+        // Color Burn: 1 - (1 - b) / s; 128 over 200 -> 1 - 127/200 = 0.365 -> 93.
+        assert!((b(BlendMode::ColorBurn, 128, 200) as i32 - 93).abs() <= 1);
+        // Hard Light with a 50% source keeps the backdrop.
+        assert!((b(BlendMode::HardLight, 90, 128) as i32 - 90).abs() <= 1);
+        // Soft Light with a 50% source is neutral.
+        assert!((b(BlendMode::SoftLight, 90, 128) as i32 - 90).abs() <= 1);
+        // Soft Light brightens for sources above 50%.
+        assert!(b(BlendMode::SoftLight, 90, 220) > 90);
+        // Linear Light: b + 2s - 1; 128 over 255 clamps to white.
+        assert_eq!(b(BlendMode::LinearLight, 128, 255), 255);
+        // Pin Light: min(b, 2s) for dark sources.
+        assert!(b(BlendMode::PinLight, 200, 40) < 100);
+        // Subtract: 200 - 90 = 110.
+        assert!((b(BlendMode::Subtract, 200, 90) as i32 - 110).abs() <= 1);
+        // Divide: 128 / 64 = 2 -> white; 64 / 128 = 0.5 -> 128.
+        assert_eq!(b(BlendMode::Divide, 128, 64), 255);
+        assert!((b(BlendMode::Divide, 64, 128) as i32 - 128).abs() <= 1);
+        // Exclusion: b + s - 2bs; equal mid values -> 128.
+        assert!((b(BlendMode::Exclusion, 128, 128) as i32 - 128).abs() <= 1);
+        // Vivid Light with a 50% source is neutral for half of the range.
+        assert!(b(BlendMode::VividLight, 100, 240) > 100);
+        assert!(b(BlendMode::VividLight, 100, 20) < 100);
+        // Linear Burn darkens: b + s - 1 -> 0 for 64/64.
+        assert_eq!(b(BlendMode::LinearBurn, 64, 64), 0);
     }
 }

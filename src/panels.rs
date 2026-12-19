@@ -13,7 +13,7 @@ use crate::app::{ColorSlot, Dialog, MenuId, Pending, Sable, Tool};
 use crate::doc::{BlendMode, Document, MAX_DIM};
 use crate::filters::FilterKind;
 use crate::icons::{paint_icon, Icon};
-use crate::theme::*;
+use crate::theme;
 
 // ---------------------------------------------------------------------------
 // Reusable widgets
@@ -22,7 +22,7 @@ use crate::theme::*;
 pub fn vsep(ui: &mut Ui) {
     let (rect, _) = ui.allocate_exact_size(vec2(9.0, 22.0), Sense::hover());
     let y = rect.center().y;
-    ui.painter().vline(rect.center().x, egui::Rangef::new(y - 9.0, y + 9.0), Stroke::new(1.0_f32, LINE));
+    ui.painter().vline(rect.center().x, egui::Rangef::new(y - 9.0, y + 9.0), Stroke::new(1.0_f32, theme::line()));
 }
 
 pub fn icon_button(ui: &mut Ui, icon: Icon, size: f32, active: bool, tip: &str) -> Response {
@@ -32,18 +32,18 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, size: f32, active: bool, tip: &str) 
     let radius = (size * 0.26).clamp(7.0, 11.0);
     let painter = ui.painter();
     if active {
-        painter.rect_filled(rect, radius, WHITE);
+        painter.rect_filled(rect, radius, theme::white());
     } else if pressed {
-        painter.rect_filled(rect, radius, PRESSED);
+        painter.rect_filled(rect, radius, theme::pressed());
     } else if hovered {
-        painter.rect_filled(rect, radius, HOVER);
+        painter.rect_filled(rect, radius, theme::hover());
     }
     let color = if active {
-        BLACK
+        theme::black()
     } else if hovered || pressed {
-        WHITE
+        theme::white()
     } else {
-        TEXT_DIM
+        theme::text_dim()
     };
     let icon_size = (size * 0.58).clamp(15.0, 20.0);
     let weight = if size < 30.0 { 1.45 } else { 1.6 };
@@ -71,40 +71,40 @@ pub fn pill_button(ui: &mut Ui, text: &str, kind: BtnKind, enabled: bool) -> Res
     let (fill, stroke, text_col) = match kind {
         BtnKind::Primary => {
             let fill = if !enabled {
-                Color32::from_rgb(0x4A, 0x4A, 0x50)
+                theme::primary_disabled()
             } else if pressed {
-                Color32::from_rgb(0xC9, 0xC9, 0xCF)
+                theme::primary_pressed()
             } else if hovered {
-                Color32::from_rgb(0xE9, 0xE9, 0xED)
+                theme::primary_hover()
             } else {
-                WHITE
+                theme::white()
             };
-            (fill, Stroke::NONE, BLACK)
+            (fill, Stroke::NONE, theme::black())
         }
         BtnKind::Secondary => {
             let fill = if !enabled {
-                CARD
+                theme::card()
             } else if pressed {
-                PRESSED
+                theme::pressed()
             } else if hovered {
-                HOVER
+                theme::hover()
             } else {
-                CARD_HI
+                theme::card_hi()
             };
-            let stroke = Stroke::new(1.0_f32, if hovered { LINE_HI } else { LINE });
-            (fill, stroke, if !enabled { TEXT_FAINT } else if hovered { WHITE } else { TEXT })
+            let stroke = Stroke::new(1.0_f32, if hovered { theme::line_hi() } else { theme::line() });
+            (fill, stroke, if !enabled { theme::text_faint() } else if hovered { theme::white() } else { theme::text() })
         }
         BtnKind::Ghost => {
             let fill = if !enabled {
                 Color32::TRANSPARENT
             } else if pressed {
-                PRESSED
+                theme::pressed()
             } else if hovered {
-                HOVER
+                theme::hover()
             } else {
                 Color32::TRANSPARENT
             };
-            (fill, Stroke::NONE, if !enabled { TEXT_FAINT } else if hovered { WHITE } else { TEXT_DIM })
+            (fill, Stroke::NONE, if !enabled { theme::text_faint() } else if hovered { theme::white() } else { theme::text_dim() })
         }
     };
     if fill != Color32::TRANSPARENT {
@@ -123,22 +123,22 @@ pub fn text_chip(ui: &mut Ui, label: &str) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + 18.0, 24.0), Sense::click());
     let hovered = resp.hovered();
     if hovered {
-        ui.painter().rect_filled(rect, 8.0, HOVER);
+        ui.painter().rect_filled(rect, 8.0, theme::hover());
     }
     ui.painter().text(
         rect.center(),
         Align2::CENTER_CENTER,
         label,
         font,
-        if hovered { WHITE } else { TEXT_DIM },
+        if hovered { theme::white() } else { theme::text_dim() },
     );
     resp
 }
 
 fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     Frame::new()
-        .fill(CARD)
-        .stroke(Stroke::new(1.0_f32, LINE))
+        .fill(theme::card())
+        .stroke(Stroke::new(1.0_f32, theme::line()))
         .corner_radius(16)
         .inner_margin(Margin::same(14))
         .show(ui, |ui| {
@@ -151,12 +151,12 @@ fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 /// Labelled slider with a monospace value readout on the right.
 pub fn param_slider(ui: &mut Ui, label: &str, value: &mut f32, range: RangeInclusive<f32>, fmt: impl Fn(f32) -> String) -> bool {
     ui.horizontal(|ui| {
-        ui.label(RichText::new(label).size(12.0).color(TEXT_DIM));
+        ui.label(RichText::new(label).size(12.0).color(theme::text_dim()));
         let resp = ui.add(Slider::new(value, range).show_value(false).trailing_fill(true));
         let txt = fmt(*value);
         ui.add_sized(
             [46.0, 18.0],
-            Label::new(RichText::new(txt).size(11.5).color(TEXT).monospace()),
+            Label::new(RichText::new(txt).size(11.5).color(theme::text()).monospace()),
         );
         resp.changed()
     })
@@ -173,19 +173,19 @@ pub fn segmented(ui: &mut Ui, options: &[&str], selected: &mut usize) -> bool {
     let h = 28.0;
     let (rect, _) = ui.allocate_exact_size(vec2(total, h), Sense::hover());
     let painter = ui.painter().clone();
-    painter.rect_filled(rect, 14.0, INSET);
-    painter.rect_stroke(rect, 14.0, Stroke::new(1.0_f32, LINE), StrokeKind::Inside);
+    painter.rect_filled(rect, 14.0, theme::inset());
+    painter.rect_stroke(rect, 14.0, Stroke::new(1.0_f32, theme::line()), StrokeKind::Inside);
     let mut changed = false;
     let mut x = rect.left() + 3.0;
     for (i, o) in options.iter().enumerate() {
         let r = Rect::from_min_size(pos2(x, rect.top() + 3.0), vec2(widths[i], h - 6.0));
         let resp = ui.interact(r, ui.id().with(("segment", i, options.len())), Sense::click());
         if *selected == i {
-            painter.rect_filled(r, 11.0, WHITE);
+            painter.rect_filled(r, 11.0, theme::white());
         } else if resp.hovered() {
-            painter.rect_filled(r, 11.0, CARD_HI);
+            painter.rect_filled(r, 11.0, theme::card_hi());
         }
-        let col = if *selected == i { BLACK } else { TEXT_DIM };
+        let col = if *selected == i { theme::black() } else { theme::text_dim() };
         painter.text(r.center(), Align2::CENTER_CENTER, *o, font.clone(), col);
         if resp.clicked() && *selected != i {
             *selected = i;
@@ -223,11 +223,7 @@ pub fn ants_path(painter: &egui::Painter, pts: &[Pos2], phase: f32, closed: bool
         let to_boundary = if t < dash { dash - t } else { period - t };
         let step = seg_len.min(to_boundary);
         let end = cur + dir * step;
-        let col = if t < dash {
-            Color32::from_rgb(0xF2, 0xF2, 0xF4)
-        } else {
-            Color32::from_rgba_unmultiplied(0, 0, 0, 230)
-        };
+        let col = if t < dash { theme::ants_a() } else { theme::ants_b() };
         painter.line_segment([cur, end], Stroke::new(1.4_f32, col));
         t = (t + step).rem_euclid(period);
         cur = end;
@@ -257,7 +253,7 @@ pub fn ants_line(painter: &egui::Painter, a: Pos2, b: Pos2, phase: f32) {
         let step = (len - pos).min(to_boundary);
         let s = a + dir * pos;
         let e = a + dir * (pos + step);
-        let col = if t < dash { Color32::from_rgb(0xF2, 0xF2, 0xF4) } else { Color32::from_rgba_unmultiplied(0, 0, 0, 230) };
+        let col = if t < dash { theme::ants_a() } else { theme::ants_b() };
         painter.line_segment([s, e], Stroke::new(1.4_f32, col));
         t = (t + step).rem_euclid(period);
         pos += step;
@@ -269,14 +265,14 @@ fn menu_item(ui: &mut Ui, icon: Option<Icon>, label: &str, shortcut: &str, enabl
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 30.0), if enabled { Sense::click() } else { Sense::hover() });
     let painter = ui.painter().clone();
     if enabled && resp.hovered() {
-        painter.rect_filled(rect, 8.0, Color32::from_rgb(0x3C, 0x3C, 0x42));
+        painter.rect_filled(rect, 8.0, theme::menu_hover());
     }
     let col = if !enabled {
-        TEXT_FAINT
+        theme::text_faint()
     } else if resp.hovered() {
-        WHITE
+        theme::white()
     } else {
-        TEXT
+        theme::text()
     };
     let mut x = rect.left() + 10.0;
     if let Some(ic) = icon {
@@ -293,7 +289,7 @@ fn menu_item(ui: &mut Ui, icon: Option<Icon>, label: &str, shortcut: &str, enabl
             Align2::RIGHT_CENTER,
             shortcut,
             FontId::proportional(11.5),
-            TEXT_FAINT,
+            theme::text_faint(),
         );
     }
     resp
@@ -303,19 +299,19 @@ fn menu_sep(ui: &mut Ui) {
     ui.add_space(3.0);
     let w = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(vec2(w, 1.0), Sense::hover());
-    ui.painter().hline(rect.x_range(), rect.center().y, Stroke::new(1.0_f32, LINE));
+    ui.painter().hline(rect.x_range(), rect.center().y, Stroke::new(1.0_f32, theme::line()));
     ui.add_space(3.0);
 }
 
 fn field_caption(ui: &mut Ui, text: &str) {
     ui.add_space(2.0);
-    ui.label(RichText::new(text).size(10.5).color(TEXT_FAINT).strong());
+    ui.label(RichText::new(text).size(10.5).color(theme::text_faint()).strong());
 }
 
 fn dialog_title(ui: &mut Ui, title: &str, subtitle: &str) {
-    ui.label(RichText::new(title).size(19.0).color(WHITE).strong());
+    ui.label(RichText::new(title).size(19.0).color(theme::white()).strong());
     ui.add_space(2.0);
-    ui.add(Label::new(RichText::new(subtitle).size(12.0).color(TEXT_DIM)).wrap());
+    ui.add(Label::new(RichText::new(subtitle).size(12.0).color(theme::text_dim())).wrap());
     ui.add_space(10.0);
 }
 
@@ -384,6 +380,7 @@ enum Act {
     Fit,
     Actual,
     ToggleGrid,
+    SetTheme(theme::Theme),
 }
 
 enum LayerAct {
@@ -417,9 +414,9 @@ impl Sable {
         let right_w = 300.0;
         let clip = Rect::from_min_max(rect.min, pos2((rect.right() - right_w).max(rect.left() + 60.0), rect.bottom()));
         let (msg, col) = if self.now < self.status_until {
-            (self.status.clone(), TEXT)
+            (self.status.clone(), theme::text())
         } else {
-            (self.tool.hint(self.space_down).to_string(), TEXT_DIM)
+            (self.tool.hint(self.space_down).to_string(), theme::text_dim())
         };
         painter.with_clip_rect(clip).text(
             pos2(rect.left(), rect.center().y),
@@ -439,14 +436,14 @@ impl Sable {
         let (zr, zresp) = right.allocate_exact_size(vec2(48.0, 22.0), Sense::click());
         let zh = zresp.hovered();
         if zh {
-            right.painter().rect_filled(zr, 7.0, HOVER);
+            right.painter().rect_filled(zr, 7.0, theme::hover());
         }
         right.painter().text(
             zr.center(),
             Align2::CENTER_CENTER,
             zoom_txt,
             FontId::monospace(11.5),
-            if zh { WHITE } else { TEXT },
+            if zh { theme::white() } else { theme::text() },
         );
         if zresp.on_hover_text("Zoom percentage — click for actual size  (Ctrl+1)").clicked() {
             self.set_zoom(1.0);
@@ -468,9 +465,9 @@ impl Sable {
             self.doc.state.layers.len(),
             if self.doc.state.layers.len() == 1 { "" } else { "s" }
         );
-        right.label(RichText::new(info).size(11.5).color(TEXT_DIM));
+        right.label(RichText::new(info).size(11.5).color(theme::text_dim()));
         if self.doc.state.selection.is_some() {
-            right.label(RichText::new("·  Selection active").size(11.5).color(TEXT_FAINT));
+            right.label(RichText::new("·  Selection active").size(11.5).color(theme::text_faint()));
         }
     }
 
@@ -480,15 +477,15 @@ impl Sable {
         let full = ui.available_rect_before_wrap();
         let rect = Rect::from_min_size(full.min, vec2(full.width(), 44.0));
         ui.allocate_rect(rect, Sense::hover());
-        ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0_f32, LINE));
+        ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0_f32, theme::line()));
         let inner = Rect::from_min_max(rect.min + vec2(16.0, 0.0), rect.max - vec2(16.0, 0.0));
         let mut bar = ui.new_child(UiBuilder::new().max_rect(inner).layout(Layout::left_to_right(Align::Center)));
 
         let (badge, _) = bar.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
-        bar.painter().rect_filled(badge, 9.0, CARD_HI);
-        paint_icon(bar.painter(), badge.shrink(6.0), self.tool.icon(), TEXT, 1.6);
+        bar.painter().rect_filled(badge, 9.0, theme::card_hi());
+        paint_icon(bar.painter(), badge.shrink(6.0), self.tool.icon(), theme::text(), 1.6);
         bar.add_space(2.0);
-        bar.label(RichText::new(self.tool.name()).size(13.0).color(WHITE));
+        bar.label(RichText::new(self.tool.name()).size(13.0).color(theme::white()));
         bar.add_space(4.0);
         vsep(&mut bar);
         bar.add_space(4.0);
@@ -512,7 +509,7 @@ impl Sable {
                         None => "Alt+click a clean area to set the clone source, then paint".to_string(),
                     },
                 };
-                bar.label(RichText::new(tip).size(12.0).color(TEXT_DIM));
+                bar.label(RichText::new(tip).size(12.0).color(theme::text_dim()));
             }
             Tool::DodgeBurn => {
                 let mut mode = if self.dodge_burn_mode { 1usize } else { 0usize };
@@ -523,7 +520,7 @@ impl Sable {
                 param_slider(&mut bar, "Size", &mut self.brush_size, 1.0..=180.0, px);
                 param_slider(&mut bar, "Opacity", &mut self.brush_opacity, 0.05..=1.0, pct);
                 bar.add_space(6.0);
-                bar.label(RichText::new("Paints over midtones with a soft round brush").size(12.0).color(TEXT_DIM));
+                bar.label(RichText::new("Paints over midtones with a soft round brush").size(12.0).color(theme::text_dim()));
             }
             Tool::Lasso => {
                 if text_chip(&mut bar, "Select All").on_hover_text("Ctrl+A").clicked() {
@@ -536,7 +533,7 @@ impl Sable {
                     self.invert_selection();
                 }
                 bar.add_space(4.0);
-                bar.label(RichText::new("Drag to draw a freehand outline; release to close it. Shift adds, Alt subtracts.").size(12.0).color(TEXT_DIM));
+                bar.label(RichText::new("Drag to draw a freehand outline; release to close it. Shift adds, Alt subtracts.").size(12.0).color(theme::text_dim()));
             }
             Tool::MagicWand => {
                 param_slider(&mut bar, "Tolerance", &mut self.tolerance, 0.0..=1.0, pct);
@@ -559,13 +556,13 @@ impl Sable {
                 bar.label(
                     RichText::new("Fills connected pixels that match the clicked color within the tolerance.")
                         .size(12.0)
-                        .color(TEXT_DIM),
+                        .color(theme::text_dim()),
                 );
             }
             Tool::Gradient => {
                 param_slider(&mut bar, "Opacity", &mut self.brush_opacity, 0.05..=1.0, pct);
                 bar.add_space(6.0);
-                bar.label(RichText::new("Linear gradient: foreground color at the start, background color at the end.").size(12.0).color(TEXT_DIM));
+                bar.label(RichText::new("Linear gradient: foreground color at the start, background color at the end.").size(12.0).color(theme::text_dim()));
             }
             Tool::Line | Tool::Rect | Tool::Ellipse => {
                 if self.tool != Tool::Line {
@@ -578,7 +575,7 @@ impl Sable {
                 param_slider(&mut bar, "Width", &mut self.shape_width, 1.0..=80.0, px);
                 param_slider(&mut bar, "Opacity", &mut self.brush_opacity, 0.05..=1.0, pct);
                 bar.add_space(4.0);
-                bar.label(RichText::new("Drawn with the foreground color").size(12.0).color(TEXT_DIM));
+                bar.label(RichText::new("Drawn with the foreground color").size(12.0).color(theme::text_dim()));
             }
             Tool::Text => {
                 let te = bar.add(
@@ -599,7 +596,7 @@ impl Sable {
                         "No system font found — text is unavailable"
                     })
                     .size(12.0)
-                    .color(TEXT_DIM),
+                    .color(theme::text_dim()),
                 );
             }
             Tool::RectSelect | Tool::EllipseSelect => {
@@ -613,7 +610,7 @@ impl Sable {
                     self.invert_selection();
                 }
                 bar.add_space(4.0);
-                bar.label(RichText::new("Drag on the canvas to make a selection").size(12.0).color(TEXT_DIM));
+                bar.label(RichText::new("Drag on the canvas to make a selection").size(12.0).color(theme::text_dim()));
             }
             Tool::Eyedropper => {
                 let mut slot = if self.eyedrop_bg { 1usize } else { 0usize };
@@ -621,23 +618,23 @@ impl Sable {
                     self.eyedrop_bg = slot == 1;
                 }
                 bar.add_space(6.0);
-                bar.label(RichText::new("Click the canvas to sample the active layer").size(12.0).color(TEXT_DIM));
+                bar.label(RichText::new("Click the canvas to sample the active layer").size(12.0).color(theme::text_dim()));
             }
             Tool::Move => {
                 bar.label(
                     RichText::new("Drags the whole active layer. Use arrow keys to nudge (Shift = 10 px).")
                         .size(12.0)
-                        .color(TEXT_DIM),
+                        .color(theme::text_dim()),
                 );
             }
             Tool::Hand => {
-                bar.label(RichText::new("Drag to pan around the image. Ctrl + scroll zooms.").size(12.0).color(TEXT_DIM));
+                bar.label(RichText::new("Drag to pan around the image. Ctrl + scroll zooms.").size(12.0).color(theme::text_dim()));
             }
             Tool::Zoom => {
                 bar.label(
                     RichText::new("Click to zoom in · Alt+click to zoom out · Ctrl+scroll anywhere on the canvas")
                         .size(12.0)
-                        .color(TEXT_DIM),
+                        .color(theme::text_dim()),
                 );
             }
         }
@@ -668,7 +665,7 @@ impl Sable {
                         ui.painter().hline(
                             (r.left() + 4.0)..=(r.right() - 4.0),
                             r.center().y,
-                            Stroke::new(1.0_f32, LINE),
+                            Stroke::new(1.0_f32, theme::line()),
                         );
                     }
                     for tool in group.iter() {
@@ -703,12 +700,12 @@ impl Sable {
         let mut jump: Option<usize> = None;
         card(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("HISTORY").size(10.5).color(TEXT_FAINT).strong());
+                ui.label(RichText::new("HISTORY").size(10.5).color(theme::text_faint()).strong());
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(
                         RichText::new(format!("{} step{}", self.history.undo_len(), if self.history.undo_len() == 1 { "" } else { "s" }))
                             .size(11.0)
-                            .color(TEXT_FAINT),
+                            .color(theme::text_faint()),
                     );
                 });
             });
@@ -737,19 +734,19 @@ impl Sable {
                         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 25.0), Sense::click());
                         let p = ui.painter();
                         if current {
-                            p.rect_filled(rect, 8.0, WHITE);
+                            p.rect_filled(rect, 8.0, theme::white());
                         } else if resp.hovered() {
-                            p.rect_filled(rect, 8.0, HOVER);
+                            p.rect_filled(rect, 8.0, theme::hover());
                         }
                         let num = format!("{target}");
                         let col = if current {
-                            BLACK
+                            theme::black()
                         } else if is_done {
-                            if resp.hovered() { WHITE } else { TEXT }
+                            if resp.hovered() { theme::white() } else { theme::text() }
                         } else {
-                            TEXT_FAINT
+                            theme::text_faint()
                         };
-                        p.text(pos2(rect.left() + 12.0, rect.center().y), Align2::LEFT_CENTER, num, FontId::monospace(10.5), if current { Color32::from_gray(0x55) } else { TEXT_FAINT });
+                        p.text(pos2(rect.left() + 12.0, rect.center().y), Align2::LEFT_CENTER, num, FontId::monospace(10.5), if current { theme::black() } else { theme::text_faint() });
                         p.text(pos2(rect.left() + 40.0, rect.center().y), Align2::LEFT_CENTER, label, FontId::proportional(12.0), col);
                         if resp.clicked() && !current {
                             jump = Some(target);
@@ -760,7 +757,7 @@ impl Sable {
             ui.add(
                 Label::new(RichText::new("Click any step to jump back or forward. Up to 60 steps are kept.")
                     .size(11.0)
-                    .color(TEXT_FAINT))
+                    .color(theme::text_faint()))
                 .wrap(),
             );
         });
@@ -772,7 +769,7 @@ impl Sable {
     fn color_card(&mut self, ui: &mut Ui) {
         card(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("COLOR").size(10.5).color(TEXT_FAINT).strong());
+                ui.label(RichText::new("COLOR").size(10.5).color(theme::text_faint()).strong());
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if text_chip(ui, "Reset").on_hover_text("Black foreground, white background  (D)").clicked() {
                         self.fg = [11, 11, 13];
@@ -801,13 +798,13 @@ impl Sable {
                     ui.label(
                         RichText::new(if slot == ColorSlot::Fg { "Foreground" } else { "Background" })
                             .size(12.5)
-                            .color(TEXT),
+                            .color(theme::text()),
                     );
                     let c = if slot == ColorSlot::Fg { fg } else { bg };
                     ui.label(
                         RichText::new(crate::app::ui_color_hex(Color32::from_rgb(c[0], c[1], c[2])))
                             .size(11.5)
-                            .color(TEXT_FAINT)
+                            .color(theme::text_faint())
                             .monospace(),
                     );
                 });
@@ -824,9 +821,9 @@ impl Sable {
                 let resp = ui.interact(r, ui.id().with(("gray", i)), Sense::click());
                 painter.circle_filled(c, 8.5, Color32::from_rgb(*v, *v, *v));
                 let stroke = if resp.hovered() {
-                    Stroke::new(2.0_f32, WHITE)
+                    Stroke::new(2.0_f32, theme::white())
                 } else {
-                    Stroke::new(1.0_f32, Color32::from_white_alpha(40))
+                    Stroke::new(1.0_f32, theme::swatch_ring())
                 };
                 painter.circle_stroke(c, 8.5, stroke);
                 if resp.clicked() {
@@ -841,7 +838,7 @@ impl Sable {
                 Label::new(
                     RichText::new("X swaps the colors, D resets them. Brush, shapes, text and bucket use the foreground.")
                         .size(11.0)
-                        .color(TEXT_FAINT),
+                        .color(theme::text_faint()),
                 )
                 .wrap(),
             );
@@ -856,7 +853,7 @@ impl Sable {
 
         card(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("LAYERS").size(10.5).color(TEXT_FAINT).strong());
+                ui.label(RichText::new("LAYERS").size(10.5).color(theme::text_faint()).strong());
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if icon_button(ui, Icon::Trash, 26.0, false, "Delete layer").clicked() {
                         act = Some(LayerAct::Del);
@@ -882,9 +879,9 @@ impl Sable {
             let cur_blend = self.doc.state.layers[active_idx].blend;
             let mut chosen: Option<BlendMode> = None;
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Blend").size(12.0).color(TEXT_DIM));
+                ui.label(RichText::new("Blend").size(12.0).color(theme::text_dim()));
                 ComboBox::from_id_salt("blend-combo")
-                    .selected_text(RichText::new(cur_blend.label()).color(TEXT))
+                    .selected_text(RichText::new(cur_blend.label()).color(theme::text()))
                     .width(112.0)
                     .height(330.0)
                     .show_ui(ui, |ui| {
@@ -907,14 +904,14 @@ impl Sable {
             ui.add_space(2.0);
             let mut opacity = self.doc.state.layers[active_idx].opacity;
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Opacity").size(12.0).color(TEXT_DIM));
+                ui.label(RichText::new("Opacity").size(12.0).color(theme::text_dim()));
                 let resp = ui.add(Slider::new(&mut opacity, 0.0..=1.0).show_value(false).trailing_fill(true));
                 ui.add_sized(
                     [40.0, 18.0],
                     Label::new(
                         RichText::new(format!("{:.0}%", opacity * 100.0))
                             .size(11.5)
-                            .color(TEXT)
+                            .color(theme::text())
                             .monospace(),
                     ),
                 );
@@ -959,23 +956,23 @@ impl Sable {
                         let painter = ui.painter().clone();
                         let hov = resp.hovered();
                         if selected {
-                            painter.rect_filled(rect, 12.0, CARD_HI);
-                            painter.rect_stroke(rect, 12.0, Stroke::new(1.0_f32, LINE_HI), StrokeKind::Inside);
+                            painter.rect_filled(rect, 12.0, theme::card_hi());
+                            painter.rect_stroke(rect, 12.0, Stroke::new(1.0_f32, theme::line_hi()), StrokeKind::Inside);
                         } else if hov {
-                            painter.rect_filled(rect, 12.0, Color32::from_rgb(0x25, 0x25, 0x29));
+                            painter.rect_filled(rect, 12.0, theme::hover());
                         }
 
                         // visibility toggle
                         let eye_rect = Rect::from_center_size(pos2(rect.left() + 19.0, rect.center().y), Vec2::splat(24.0));
                         let eye_resp = ui.interact(eye_rect, ui.id().with(("eye", layer_id)), Sense::click());
                         if eye_resp.hovered() {
-                            painter.rect_filled(eye_rect, 7.0, HOVER);
+                            painter.rect_filled(eye_rect, 7.0, theme::hover());
                         }
                         paint_icon(
                             &painter,
                             eye_rect.shrink(4.5),
                             if visible { Icon::Eye } else { Icon::EyeOff },
-                            if visible { TEXT } else { TEXT_FAINT },
+                            if visible { theme::text() } else { theme::text_faint() },
                             1.5,
                         );
                         if eye_resp.clicked() {
@@ -984,7 +981,7 @@ impl Sable {
 
                         // thumbnail
                         let th_rect = Rect::from_min_size(pos2(rect.left() + 36.0, rect.top() + 5.0), vec2(52.0, 38.0));
-                        painter.rect_filled(th_rect, 7.0, Color32::from_rgb(0x14, 0x14, 0x16));
+                        painter.rect_filled(th_rect, 7.0, theme::thumb_bg());
                         if let Some(tex) = self.thumbs.get(&layer_id) {
                             painter.image(
                                 tex.id(),
@@ -993,7 +990,7 @@ impl Sable {
                                 if visible { Color32::WHITE } else { Color32::from_white_alpha(80) },
                             );
                         }
-                        painter.rect_stroke(th_rect, 7.0, Stroke::new(1.0_f32, Color32::from_white_alpha(30)), StrokeKind::Inside);
+                        painter.rect_stroke(th_rect, 7.0, Stroke::new(1.0_f32, theme::swatch_ring()), StrokeKind::Inside);
 
                         let text_x = th_rect.right() + 10.0;
                         let text_w = (rect.right() - text_x - 8.0).max(24.0);
@@ -1030,7 +1027,7 @@ impl Sable {
                                 Align2::LEFT_CENTER,
                                 name,
                                 FontId::proportional(12.5),
-                                if visible { TEXT } else { TEXT_FAINT },
+                                if visible { theme::text() } else { theme::text_faint() },
                             );
                             let sub = format!("{:.0}% · {}", (layer_opacity * 100.0).round(), layer_blend.label());
                             painter.text(
@@ -1038,7 +1035,7 @@ impl Sable {
                                 Align2::LEFT_CENTER,
                                 sub,
                                 FontId::proportional(10.5),
-                                TEXT_FAINT,
+                                theme::text_faint(),
                             );
                             if resp.double_clicked() {
                                 ren = Some((layer_id, layer_name.clone()));
@@ -1060,7 +1057,7 @@ impl Sable {
                 Label::new(
                     RichText::new("Double-click a name to rename it. The top row is drawn on top.")
                         .size(11.0)
-                        .color(TEXT_FAINT),
+                        .color(theme::text_faint()),
                 )
                 .wrap(),
             );
@@ -1095,11 +1092,11 @@ impl Sable {
         let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + 22.0, 28.0), Sense::click());
         let hovered = resp.hovered();
         if open {
-            ui.painter().rect_filled(rect, 9.0, CARD_HI);
+            ui.painter().rect_filled(rect, 9.0, theme::card_hi());
         } else if hovered {
-            ui.painter().rect_filled(rect, 9.0, Color32::from_rgb(0x23, 0x23, 0x27));
+            ui.painter().rect_filled(rect, 9.0, theme::menu_hover());
         }
-        let col = if open || hovered { WHITE } else { TEXT_DIM };
+        let col = if open || hovered { theme::white() } else { theme::text_dim() };
         ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, FontId::proportional(13.0), col);
         let anchor = pos2(rect.left() - 4.0, rect.bottom() + 8.0);
         if resp.clicked() {
@@ -1139,8 +1136,8 @@ impl Sable {
             .fixed_pos(anchor)
             .show(ctx, |ui| {
                 Frame::new()
-                    .fill(CARD_HI)
-                    .stroke(Stroke::new(1.0_f32, LINE_HI))
+                    .fill(theme::card_hi())
+                    .stroke(Stroke::new(1.0_f32, theme::line_hi()))
                     .corner_radius(14)
                     .inner_margin(Margin::same(6))
                     .shadow(ctx.style().visuals.popup_shadow)
@@ -1189,6 +1186,9 @@ impl Sable {
                                 hit(menu_item(ui, None, "Curves…", "", true), Act::Filter(FilterKind::curves()), &mut act);
                                 hit(menu_item(ui, None, "Hue / Saturation…", "", true), Act::Filter(FilterKind::hue_saturation()), &mut act);
                                 hit(menu_item(ui, None, "Brightness & Contrast…", "", true), Act::Filter(FilterKind::brightness_contrast()), &mut act);
+                                hit(menu_item(ui, None, "Exposure…", "", true), Act::Filter(FilterKind::exposure()), &mut act);
+                                hit(menu_item(ui, None, "Vibrance…", "", true), Act::Filter(FilterKind::vibrance()), &mut act);
+                                hit(menu_item(ui, None, "Color Balance…", "", true), Act::Filter(FilterKind::color_balance()), &mut act);
                                 menu_sep(ui);
                                 hit(menu_item(ui, None, "Crop to Selection", "", crop_ok), Act::CropToSel, &mut act);
                                 hit(menu_item(ui, None, "Image Size…", "", true), Act::ResizeImage, &mut act);
@@ -1204,7 +1204,12 @@ impl Sable {
                                 hit(menu_item(ui, None, "Gaussian Blur…", "", true), Act::Filter(FilterKind::blur()), &mut act);
                                 hit(menu_item(ui, None, "Unsharp Mask (Sharpen)…", "", true), Act::Filter(FilterKind::sharpen()), &mut act);
                                 hit(menu_item(ui, None, "Add Noise…", "", true), Act::Filter(FilterKind::noise()), &mut act);
+                                hit(menu_item(ui, None, "Motion Blur…", "", true), Act::Filter(FilterKind::motion_blur()), &mut act);
+                                hit(menu_item(ui, None, "Radial Blur (Zoom)…", "", true), Act::Filter(FilterKind::radial_blur()), &mut act);
+                                hit(menu_item(ui, None, "Twirl…", "", true), Act::Filter(FilterKind::twirl()), &mut act);
+                                hit(menu_item(ui, None, "Ripple…", "", true), Act::Filter(FilterKind::ripple()), &mut act);
                                 menu_sep(ui);
+                                hit(menu_item(ui, None, "High Pass…", "", true), Act::Filter(FilterKind::high_pass()), &mut act);
                                 hit(menu_item(ui, None, "Emboss", "", true), Act::Filter(FilterKind::Emboss), &mut act);
                                 hit(menu_item(ui, None, "Find Edges", "", true), Act::Filter(FilterKind::FindEdges), &mut act);
                                 hit(menu_item(ui, None, "Vignette…", "", true), Act::Filter(FilterKind::vignette()), &mut act);
@@ -1240,6 +1245,18 @@ impl Sable {
                                         true,
                                     ),
                                     Act::ToggleGrid,
+                                    &mut act,
+                                );
+                                menu_sep(ui);
+                                let cur = theme::current();
+                                hit(
+                                    menu_item(ui, if cur == theme::Theme::Dark { Some(Icon::Check) } else { None }, "Dark Appearance", "", true),
+                                    Act::SetTheme(theme::Theme::Dark),
+                                    &mut act,
+                                );
+                                hit(
+                                    menu_item(ui, if cur == theme::Theme::Light { Some(Icon::Check) } else { None }, "Light Appearance", "", true),
+                                    Act::SetTheme(theme::Theme::Light),
                                     &mut act,
                                 );
                             }
@@ -1311,6 +1328,11 @@ impl Sable {
                 self.show_grid = !self.show_grid;
                 let _ = ctx;
             }
+            Act::SetTheme(t) => {
+                theme::set(t);
+                theme::save(t);
+                self.set_status(&format!("{} appearance", t.label()));
+            }
         }
     }
 
@@ -1328,7 +1350,7 @@ impl Sable {
             .fixed_pos(screen.min)
             .show(ctx, |ui| {
                 let (rect, _) = ui.allocate_exact_size(screen.size(), Sense::click_and_drag());
-                ui.painter().rect_filled(rect, 0.0, Color32::from_black_alpha(128));
+                ui.painter().rect_filled(rect, 0.0, theme::backdrop());
             });
 
         let is_confirm = matches!(dialog, Dialog::Confirm { .. });
@@ -1337,15 +1359,15 @@ impl Sable {
             .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
                 Frame::new()
-                    .fill(Color32::from_rgb(0x20, 0x20, 0x24))
-                    .stroke(Stroke::new(1.0_f32, LINE_HI))
+                    .fill(theme::dialog_bg())
+                    .stroke(Stroke::new(1.0_f32, theme::line_hi()))
                     .corner_radius(18)
                     .inner_margin(Margin::same(24))
                     .shadow(egui::Shadow {
                         offset: [0, 18],
                         blur: 48,
                         spread: 0,
-                        color: Color32::from_black_alpha(170),
+                        color: Color32::from_black_alpha(if theme::is_light() { 54 } else { 170 }),
                     })
                     .show(ui, |ui| {
                         ui.set_width(396.0);
@@ -1396,7 +1418,7 @@ impl Sable {
                                     Label::new(
                                         RichText::new("Up to 8192 px per side. Everything you create stays monochrome.")
                                             .size(11.5)
-                                            .color(TEXT_FAINT),
+                                            .color(theme::text_faint()),
                                     )
                                     .wrap(),
                                 );
@@ -1437,12 +1459,12 @@ impl Sable {
                                     }
                                 }
                                 ui.add_space(10.0);
-                                ui.checkbox(keep, RichText::new("Keep proportions").size(12.5).color(TEXT));
+                                ui.checkbox(keep, RichText::new("Keep proportions").size(12.5).color(theme::text()));
                                 ui.add_space(2.0);
                                 ui.label(
                                     RichText::new(format!("Current size: {orig_w} × {orig_h} px"))
                                         .size(11.5)
-                                        .color(TEXT_FAINT),
+                                        .color(theme::text_faint()),
                                 );
                                 if let Some(ok) = dialog_buttons(ui, "Cancel", "Resize", true) {
                                     outcome = Some(if ok { Outcome::Apply } else { Outcome::Cancel });
@@ -1540,7 +1562,7 @@ impl Sable {
                                             }
                                         }
                                         ui.add_space(4.0);
-                                        ui.label(RichText::new("Click to add a point, drag to bend the curve, double-click a point to remove it.").size(11.5).color(TEXT_FAINT));
+                                        ui.label(RichText::new("Click to add a point, drag to bend the curve, double-click a point to remove it.").size(11.5).color(theme::text_faint()));
                                         if ui.horizontal(|ui| {
                                             let mut r = false;
                                             if text_chip(ui, "Brighten midtones").clicked() {
@@ -1581,13 +1603,76 @@ impl Sable {
                                             preview_changed = true;
                                         }
                                     }
+                                    FilterKind::Exposure { exposure, offset } => {
+                                        preview_changed |= param_slider(ui, "Exposure", exposure, -2.0..=2.0, |v| format!("{v:+.2} EV"));
+                                        preview_changed |= param_slider(ui, "Offset", offset, -100.0..=100.0, |v| format!("{v:+.0}"));
+                                        if ui.horizontal(|ui| {
+                                            if text_chip(ui, "Reset").clicked() {
+                                                *exposure = 0.0;
+                                                *offset = 0.0;
+                                                true
+                                            } else {
+                                                false
+                                            }
+                                        }).inner {
+                                            preview_changed = true;
+                                        }
+                                    }
+                                    FilterKind::Vibrance { vibrance, saturation } => {
+                                        preview_changed |= param_slider(ui, "Vibrance", vibrance, -100.0..=100.0, |v| format!("{v:+.0}"));
+                                        preview_changed |= param_slider(ui, "Saturation", saturation, -100.0..=100.0, |v| format!("{v:+.0}"));
+                                        if ui.horizontal(|ui| {
+                                            if text_chip(ui, "Reset").clicked() {
+                                                *vibrance = 0.0;
+                                                *saturation = 0.0;
+                                                true
+                                            } else {
+                                                false
+                                            }
+                                        }).inner {
+                                            preview_changed = true;
+                                        }
+                                    }
+                                    FilterKind::ColorBalance { red, green, blue } => {
+                                        preview_changed |= param_slider(ui, "Cyan / Red", red, -100.0..=100.0, |v| format!("{v:+.0}"));
+                                        preview_changed |= param_slider(ui, "Magenta / Green", green, -100.0..=100.0, |v| format!("{v:+.0}"));
+                                        preview_changed |= param_slider(ui, "Yellow / Blue", blue, -100.0..=100.0, |v| format!("{v:+.0}"));
+                                        if ui.horizontal(|ui| {
+                                            if text_chip(ui, "Reset").clicked() {
+                                                *red = 0.0;
+                                                *green = 0.0;
+                                                *blue = 0.0;
+                                                true
+                                            } else {
+                                                false
+                                            }
+                                        }).inner {
+                                            preview_changed = true;
+                                        }
+                                    }
+                                    FilterKind::MotionBlur { distance, angle } => {
+                                        preview_changed |= param_slider(ui, "Distance", distance, 1.0..=100.0, |v| format!("{v:.0} px"));
+                                        preview_changed |= param_slider(ui, "Angle", angle, -180.0..=180.0, |v| format!("{v:+.0}°"));
+                                    }
+                                    FilterKind::RadialBlur { amount } => {
+                                        preview_changed |= param_slider(ui, "Amount", amount, 0.0..=100.0, |v| format!("{v:.0}%"));
+                                    }
+                                    FilterKind::Twirl { angle } => {
+                                        preview_changed |= param_slider(ui, "Angle", angle, -360.0..=360.0, |v| format!("{v:+.0}°"));
+                                    }
+                                    FilterKind::Ripple { strength } => {
+                                        preview_changed |= param_slider(ui, "Strength", strength, 0.0..=40.0, |v| format!("{v:.1} px"));
+                                    }
+                                    FilterKind::HighPass { radius } => {
+                                        preview_changed |= param_slider(ui, "Radius", radius, 1.0..=40.0, |v| format!("{v:.0} px"));
+                                    }
                                     _ => {}
                                 }
                                 ui.add_space(6.0);
                                 ui.label(
                                     RichText::new("Tip: make a selection first to limit a filter to that area. Undo restores the whole layer.")
                                         .size(11.5)
-                                        .color(TEXT_FAINT),
+                                        .color(theme::text_faint()),
                                 );
                                 if let Some(ok) = dialog_buttons(ui, "Cancel", "Apply", true) {
                                     outcome = Some(if ok { Outcome::Apply } else { Outcome::Cancel });
@@ -1630,7 +1715,7 @@ impl Sable {
                                     preview_changed = true;
                                 }
                                 ui.add_space(4.0);
-                                ui.label(RichText::new("Pixels that rotate or shrink past the layer edge become transparent; the layer is resampled smoothly.").size(11.5).color(TEXT_FAINT));
+                                ui.label(RichText::new("Pixels that rotate or shrink past the layer edge become transparent; the layer is resampled smoothly.").size(11.5).color(theme::text_faint()));
                                 if let Some(ok) = dialog_buttons(ui, "Cancel", "Apply", true) {
                                     outcome = Some(if ok { Outcome::Apply } else { Outcome::Cancel });
                                 }
@@ -1661,14 +1746,14 @@ impl Sable {
                                             let p = ui.painter();
                                             let on = *anchor == idx;
                                             if on {
-                                                p.rect_filled(r, 9.0, WHITE);
+                                                p.rect_filled(r, 9.0, theme::white());
                                             } else if resp.hovered() {
-                                                p.rect_filled(r, 9.0, HOVER);
+                                                p.rect_filled(r, 9.0, theme::hover());
                                             } else {
-                                                p.rect_filled(r, 9.0, INSET);
+                                                p.rect_filled(r, 9.0, theme::inset());
                                             }
                                             let c = r.center();
-                                            p.circle_filled(c, 3.2, if on { BLACK } else if resp.hovered() { WHITE } else { TEXT_DIM });
+                                            p.circle_filled(c, 3.2, if on { theme::black() } else if resp.hovered() { theme::white() } else { theme::text_dim() });
                                             if resp.clicked() {
                                                 *anchor = idx;
                                             }
@@ -1680,7 +1765,7 @@ impl Sable {
                                     }
                                 });
                                 ui.add_space(4.0);
-                                ui.label(RichText::new(format!("Current canvas: {} × {} px", before.width, before.height)).size(11.5).color(TEXT_FAINT));
+                                ui.label(RichText::new(format!("Current canvas: {} × {} px", before.width, before.height)).size(11.5).color(theme::text_faint()));
                                 if let Some(ok) = dialog_buttons(ui, "Cancel", "Apply", true) {
                                     outcome = Some(if ok { Outcome::Apply } else { Outcome::Cancel });
                                 }
@@ -1696,7 +1781,7 @@ impl Sable {
                                     *use_bg = slot == 1;
                                 }
                                 ui.add_space(8.0);
-                                ui.label(RichText::new("The stroke is centred on the selection edge and works with rectangles, ellipses, lasso shapes and Magic Wand selections.").size(11.5).color(TEXT_FAINT));
+                                ui.label(RichText::new("The stroke is centred on the selection edge and works with rectangles, ellipses, lasso shapes and Magic Wand selections.").size(11.5).color(theme::text_faint()));
                                 if let Some(ok) = dialog_buttons(ui, "Cancel", "Apply", true) {
                                     outcome = Some(if ok { Outcome::Apply } else { Outcome::Cancel });
                                 }
@@ -1886,8 +1971,8 @@ fn hist_range(img: &image::RgbaImage) -> (f32, f32) {
 fn hist_strip(ui: &mut Ui, hist: &[u32; 256], _channel: u8) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::hover());
     let p = ui.painter();
-    p.rect_filled(rect, 10.0, INSET);
-    p.rect_stroke(rect, 10.0, Stroke::new(1.0_f32, LINE), StrokeKind::Inside);
+    p.rect_filled(rect, 10.0, theme::inset());
+    p.rect_stroke(rect, 10.0, Stroke::new(1.0_f32, theme::line()), StrokeKind::Inside);
     let inner = rect.shrink2(vec2(6.0, 6.0));
     let max = hist.iter().copied().max().unwrap_or(1).max(1) as f32;
     for i in 0..256 {
@@ -1899,7 +1984,7 @@ fn hist_strip(ui: &mut Ui, hist: &[u32; 256], _channel: u8) {
         let x0 = inner.left() + i as f32 / 256.0 * inner.width();
         let x1 = inner.left() + (i + 1) as f32 / 256.0 * inner.width();
         let r = Rect::from_min_max(pos2(x0, inner.bottom() - h * inner.height()), pos2(x1.max(x0 + 1.0), inner.bottom()));
-        p.rect_filled(r, 0.0, Color32::from_white_alpha(70));
+        p.rect_filled(r, 0.0, theme::hist_fill());
     }
 }
 
@@ -1908,8 +1993,8 @@ fn curves_editor(ui: &mut Ui, points: &mut Vec<(f32, f32)>, hist: &[u32; 256]) -
     let w = ui.available_width().clamp(200.0, 400.0);
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 250.0), Sense::click_and_drag());
     let p = ui.painter().clone();
-    p.rect_filled(rect, 12.0, INSET);
-    p.rect_stroke(rect, 12.0, Stroke::new(1.0_f32, LINE), StrokeKind::Inside);
+    p.rect_filled(rect, 12.0, theme::inset());
+    p.rect_stroke(rect, 12.0, Stroke::new(1.0_f32, theme::line()), StrokeKind::Inside);
     let inner = rect.shrink(12.0);
     let to_scr = |x: f32, y: f32| pos2(inner.left() + x / 255.0 * inner.width(), inner.bottom() - y / 255.0 * inner.height());
     let to_val = |pos: Pos2| {
@@ -1929,16 +2014,16 @@ fn curves_editor(ui: &mut Ui, points: &mut Vec<(f32, f32)>, hist: &[u32; 256]) -
         let x0 = inner.left() + i as f32 / 256.0 * inner.width();
         let x1 = inner.left() + (i + 1) as f32 / 256.0 * inner.width();
         let r = Rect::from_min_max(pos2(x0, inner.bottom() - h * inner.height()), pos2(x1.max(x0 + 1.0), inner.bottom()));
-        p.rect_filled(r, 0.0, Color32::from_white_alpha(20));
+        p.rect_filled(r, 0.0, theme::graph_fill());
     }
     // Grid + identity diagonal.
-    let grid = Stroke::new(1.0_f32, Color32::from_white_alpha(16));
+    let grid = Stroke::new(1.0_f32, theme::graph_grid());
     for k in 1..4 {
         let f = k as f32 / 4.0;
         p.line_segment([pos2(inner.left() + inner.width() * f, inner.top()), pos2(inner.left() + inner.width() * f, inner.bottom())], grid);
         p.line_segment([pos2(inner.left(), inner.top() + inner.height() * f), pos2(inner.right(), inner.top() + inner.height() * f)], grid);
     }
-    p.line_segment([to_scr(0.0, 0.0), to_scr(255.0, 255.0)], Stroke::new(1.0_f32, Color32::from_white_alpha(34)));
+    p.line_segment([to_scr(0.0, 0.0), to_scr(255.0, 255.0)], Stroke::new(1.0_f32, theme::graph_axis()));
 
     // Keep the control points ordered by input value; endpoints stay at x = 0 and x = 255.
     points.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
@@ -2042,15 +2127,15 @@ fn curves_editor(ui: &mut Ui, points: &mut Vec<(f32, f32)>, hist: &[u32; 256]) -
     let mut prev = to_scr(0.0, lut[0] as f32);
     for (i, v) in lut.iter().enumerate().skip(1) {
         let c = to_scr(i as f32, *v as f32);
-        p.line_segment([prev, c], Stroke::new(2.0_f32, WHITE));
+        p.line_segment([prev, c], Stroke::new(2.0_f32, theme::white()));
         prev = c;
     }
     // Control points.
     for (i, &(x, y)) in points.iter().enumerate() {
         let c = to_scr(x, y);
         let r = if drag == Some(i) { 6.0 } else { 4.6 };
-        p.circle_filled(c, r, WHITE);
-        p.circle_stroke(c, r, Stroke::new(1.2_f32, Color32::from_black_alpha(190)));
+        p.circle_filled(c, r, theme::white());
+        p.circle_stroke(c, r, Stroke::new(1.2_f32, theme::black()));
     }
     let _ = &mut reset;
     (changed, reset)
@@ -2061,12 +2146,12 @@ fn swatch_circle(ui: &mut Ui, color: [u8; 3], size: f32, selected: bool, tip: &s
     let c = rect.center();
     let painter = ui.painter();
     if selected {
-        painter.circle_stroke(c, size * 0.5 + 3.5, Stroke::new(1.6_f32, WHITE));
+        painter.circle_stroke(c, size * 0.5 + 3.5, Stroke::new(1.6_f32, theme::white()));
     } else if resp.hovered() {
-        painter.circle_stroke(c, size * 0.5 + 3.5, Stroke::new(1.2_f32, LINE_HI));
+        painter.circle_stroke(c, size * 0.5 + 3.5, Stroke::new(1.2_f32, theme::line_hi()));
     }
     painter.circle_filled(c, size * 0.5, Color32::from_rgb(color[0], color[1], color[2]));
-    painter.circle_stroke(c, size * 0.5, Stroke::new(1.0_f32, Color32::from_black_alpha(90)));
+    painter.circle_stroke(c, size * 0.5, Stroke::new(1.0_f32, theme::swatch_ring()));
     resp.on_hover_text(tip)
 }
 

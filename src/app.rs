@@ -328,6 +328,8 @@ pub struct Sable {
     pub pan: Vec2,
     pub show_grid: bool,
     pub canvas_rect: Rect,
+    /// Appearance the UI was last styled with (to detect a switch).
+    pub styled_theme: crate::theme::Theme,
 
     // Transient UI state
     pub menu: Option<MenuId>,
@@ -365,6 +367,7 @@ pub struct Sable {
 
 impl Sable {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        crate::theme::set(crate::theme::load_saved());
         crate::theme::install(&cc.egui_ctx);
         crate::platform::round_window(cc);
         let mut app = Self {
@@ -389,6 +392,7 @@ impl Sable {
             fit_mode: true,
             pan: Vec2::ZERO,
             show_grid: false,
+            styled_theme: crate::theme::current(),
             canvas_rect: Rect::NOTHING,
             menu: None,
             menu_anchor: Pos2::ZERO,
@@ -1216,8 +1220,13 @@ impl Sable {
     pub fn open_dialog(&mut self) {
         let picked = rfd::FileDialog::new()
             .set_title("Open Image or Project")
-            .add_filter("Images and Sable projects", &["sbl", "png", "jpg", "jpeg", "bmp", "gif", "tif", "tiff", "webp", "ico"])
+            .add_filter(
+                "Images and layered projects",
+                &["sbl", "psd", "psb", "xcf", "png", "jpg", "jpeg", "bmp", "gif", "tif", "tiff", "webp", "ico"],
+            )
             .add_filter("Sable project", &["sbl"])
+            .add_filter("Photoshop document", &["psd", "psb"])
+            .add_filter("GIMP project", &["xcf"])
             .add_filter("Images", &["png", "jpg", "jpeg", "bmp", "gif", "tif", "tiff", "webp"])
             .pick_file();
         if let Some(path) = picked {
@@ -1226,15 +1235,16 @@ impl Sable {
     }
 
     pub fn open_path(&mut self, path: &PathBuf) {
-        let ext = path.extension().and_then(|e| e.to_str()).map(|s| s.to_ascii_lowercase()).unwrap_or_default();
-        if ext == "sbl" {
+        if project::is_layered_path(path) {
+            let label = project::format_label(path).unwrap_or("project");
             match project::load_project(path) {
                 Ok(doc) => {
                     let name = doc.title.clone();
+                    let count = doc.state.layers.len();
                     self.replace_doc(doc);
-                    self.set_status(format!("Opened project {name}"));
+                    self.set_status(format!("Opened {label} {name} ({count} layer{})", if count == 1 { "" } else { "s" }));
                 }
-                Err(e) => self.set_status(format!("Could not open project — {e}")),
+                Err(e) => self.set_status(format!("Could not open {label} — {e}")),
             }
             return;
         }
@@ -1264,7 +1274,8 @@ impl Sable {
             Ok(()) => {
                 self.doc.dirty = false;
                 let name = path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-                self.set_status(format!("Saved project {name}"));
+                let label = project::format_label(&path).unwrap_or("project");
+                self.set_status(format!("Saved {label} {name}"));
                 true
             }
             Err(e) => {
@@ -1281,12 +1292,15 @@ impl Sable {
 
     pub fn save_project_as(&mut self) -> bool {
         let picked = rfd::FileDialog::new()
-            .set_title("Save Sable Project")
+            .set_title("Save Project")
             .add_filter("Sable project", &["sbl"])
+            .add_filter("Photoshop document", &["psd"])
+            .add_filter("GIMP project", &["xcf"])
             .set_file_name(format!("{}.sbl", self.project_stem()))
             .save_file();
         let Some(mut path) = picked else { return false };
-        if path.extension().and_then(|e| e.to_str()).map(|s| s.to_ascii_lowercase()).as_deref() != Some("sbl") {
+        let picked_ext = path.extension().and_then(|e| e.to_str()).map(|s| s.to_ascii_lowercase()).unwrap_or_default();
+        if !matches!(picked_ext.as_str(), "sbl" | "psd" | "xcf") {
             path.set_extension("sbl");
         }
         match project::save_project(&self.doc, &path) {
@@ -1295,7 +1309,8 @@ impl Sable {
                 self.doc.title = path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
                 self.doc.dirty = false;
                 let name = self.doc.title.clone();
-                self.set_status(format!("Saved project {name}"));
+                let label = project::format_label(&path).unwrap_or("project");
+                self.set_status(format!("Saved {label} {name}"));
                 true
             }
             Err(e) => {

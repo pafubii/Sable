@@ -11,11 +11,17 @@ use crate::app::{Dialog, Drag, MenuId, Pending, Sable, Tool};
 use crate::doc::{SelShape, Selection};
 use crate::icons::{paint_icon, Icon};
 use crate::panels;
-use crate::theme::*;
+use crate::theme;
 
 impl eframe::App for Sable {
-    fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
         self.now = ctx.input(|i| i.time);
+        // Re-style everything if the user switched between dark and light mode.
+        if self.styled_theme != theme::current() {
+            self.styled_theme = theme::current();
+            theme::install(ctx);
+            crate::platform::set_titlebar_light(frame, theme::is_light());
+        }
         if !self.window_fitted {
             self.window_fitted = true;
             crate::platform::fit_window(ctx);
@@ -27,31 +33,31 @@ impl eframe::App for Sable {
         self.ensure_thumbs(ctx);
 
         TopBottomPanel::top("chrome")
-            .frame(Frame::new().fill(BG).inner_margin(Margin::same(0)))
+            .frame(Frame::new().fill(theme::bg()).inner_margin(Margin::same(0)))
             .show_separator_line(false)
             .show(ctx, |ui| {
                 self.header(ui);
                 self.options_bar(ui);
             });
         TopBottomPanel::bottom("status")
-            .frame(Frame::new().fill(BG).inner_margin(Margin::symmetric(16, 0)))
+            .frame(Frame::new().fill(theme::bg()).inner_margin(Margin::symmetric(16, 0)))
             .exact_height(28.0)
             .show_separator_line(false)
             .show(ctx, |ui| self.status_bar(ui));
         SidePanel::left("tools")
-            .frame(Frame::new().fill(BG).inner_margin(Margin { left: 8, right: 8, top: 8, bottom: 8 }))
+            .frame(Frame::new().fill(theme::bg()).inner_margin(Margin { left: 8, right: 8, top: 8, bottom: 8 }))
             .exact_width(58.0)
             .resizable(false)
             .show_separator_line(false)
             .show(ctx, |ui| self.tools_panel(ui));
         SidePanel::right("inspector")
-            .frame(Frame::new().fill(BG).inner_margin(Margin { left: 4, right: 12, top: 8, bottom: 10 }))
+            .frame(Frame::new().fill(theme::bg()).inner_margin(Margin { left: 4, right: 12, top: 8, bottom: 10 }))
             .exact_width(306.0)
             .resizable(false)
             .show_separator_line(false)
             .show(ctx, |ui| self.sidebar(ui));
         CentralPanel::default()
-            .frame(Frame::new().fill(CANVAS).inner_margin(Margin::same(0)))
+            .frame(Frame::new().fill(theme::canvas()).inner_margin(Margin::same(0)))
             .show(ctx, |ui| self.canvas(ui));
 
         self.menu_overlay(ctx);
@@ -305,7 +311,7 @@ impl Sable {
         let full = ui.available_rect_before_wrap();
         let rect = Rect::from_min_size(full.min, vec2(full.width(), 46.0));
         ui.allocate_rect(rect, Sense::hover());
-        ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0_f32, LINE));
+        ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0_f32, theme::line()));
 
         // Left cluster: logo, name, menus. The window controls are the native
         // Windows title-bar buttons now, so the menus start right at the edge.
@@ -314,10 +320,10 @@ impl Sable {
         );
         left.add_space(14.0);
         let (mark_rect, _) = left.allocate_exact_size(vec2(24.0, 24.0), Sense::hover());
-        left.painter().rect_filled(mark_rect, 7.0, WHITE);
-        paint_icon(left.painter(), mark_rect.shrink(4.5), Icon::Brush, BLACK, 1.7);
+        left.painter().rect_filled(mark_rect, 7.0, theme::white());
+        paint_icon(left.painter(), mark_rect.shrink(4.5), Icon::Brush, theme::black(), 1.7);
         left.add_space(1.0);
-        left.label(RichText::new("Sable").size(14.5).color(WHITE).strong());
+        left.label(RichText::new("Sable").size(14.5).color(theme::white()).strong());
         left.add_space(8.0);
         for (id, label) in [
             (MenuId::File, "File"),
@@ -374,7 +380,7 @@ impl Sable {
                 self.doc.state.width,
                 self.doc.state.height
             );
-            ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, title, egui::FontId::proportional(12.0), TEXT_FAINT);
+            ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, title, egui::FontId::proportional(12.0), theme::text_faint());
         }
     }
 
@@ -396,7 +402,7 @@ impl Sable {
 
         {
             let painter = ui.painter_at(rect);
-            painter.rect_filled(rect, 0.0, CANVAS);
+            painter.rect_filled(rect, 0.0, theme::canvas());
 
             let img = self.img_rect();
             // Soft stacked shadow below the image gives the floating "mat" look.
@@ -411,7 +417,7 @@ impl Sable {
                 let cell = 14.0f32;
                 let cols = (img.width() / cell).ceil() as i32;
                 let rows = (img.height() / cell).ceil() as i32;
-                painter.rect_filled(img, 0.0, Color32::from_rgb(0x1B, 0x1B, 0x1F));
+                painter.rect_filled(img, 0.0, theme::checker_a());
                 if cols as i64 * rows as i64 <= 9000 {
                     for cy in 0..rows {
                         for cx in 0..cols {
@@ -420,7 +426,7 @@ impl Sable {
                                     pos2(img.left() + cx as f32 * cell, img.top() + cy as f32 * cell),
                                     pos2(img.left() + (cx + 1) as f32 * cell, img.top() + (cy + 1) as f32 * cell),
                                 );
-                                painter.rect_filled(r.intersect(img), 0.0, Color32::from_rgb(0x27, 0x27, 0x2C));
+                                painter.rect_filled(r.intersect(img), 0.0, theme::checker_b());
                             }
                         }
                     }
@@ -435,11 +441,11 @@ impl Sable {
                     Color32::WHITE,
                 );
             }
-            painter.rect_stroke(img, 3.0, Stroke::new(1.0_f32, Color32::from_white_alpha(24)), StrokeKind::Outside);
+            painter.rect_stroke(img, 3.0, Stroke::new(1.0_f32, theme::graph_grid()), StrokeKind::Outside);
 
             // Rule-of-thirds guides.
             if self.show_grid {
-                let g = Stroke::new(1.0_f32, Color32::from_white_alpha(70));
+                let g = Stroke::new(1.0_f32, theme::graph_axis());
                 for i in 1..3 {
                     let fx = img.left() + img.width() * i as f32 / 3.0;
                     let fy = img.top() + img.height() * i as f32 / 3.0;
@@ -464,8 +470,11 @@ impl Sable {
                     let paints = matches!(self.tool, Tool::Brush | Tool::Eraser | Tool::CloneStamp | Tool::DodgeBurn);
                     if paints && img.contains(p) {
                         let r = (self.brush_size * 0.5 * self.zoom).max(1.5);
-                        painter.circle_stroke(p, r + 1.0, Stroke::new(1.6_f32, Color32::from_black_alpha(130)));
+                        let ring = if theme::is_light() { theme::black() } else { Color32::WHITE };
+                        let halo = if theme::is_light() { Color32::from_white_alpha(200) } else { Color32::from_black_alpha(130) };
+                        painter.circle_stroke(p, r + 1.0, Stroke::new(1.6_f32, halo));
                         painter.circle_stroke(p, r, Stroke::new(1.2_f32, Color32::from_white_alpha(220)));
+                        let _ = ring;
                         if self.tool == Tool::Brush {
                             painter.circle_filled(p, 1.4, Color32::from_white_alpha(200));
                         }
@@ -516,7 +525,7 @@ impl Sable {
                 let (a, b) = (to_screen(*start), to_screen(*current));
                 let r = Rect::from_two_pos(a, b);
                 let under = Stroke::new(2.6_f32, Color32::from_black_alpha(120));
-                let over = Stroke::new(1.4_f32, WHITE);
+                let over = Stroke::new(1.4_f32, theme::white());
                 match shape {
                     SelShape::Rect => {
                         painter.rect_stroke(r, 0.0, under, StrokeKind::Middle);
@@ -534,7 +543,7 @@ impl Sable {
             Some(Drag::Lasso { points, mode }) => {
                 if points.len() >= 2 {
                     let pts: Vec<Pos2> = points.iter().map(|p| to_screen(*p)).collect();
-                    let col = if *mode == 2 { Color32::from_gray(0xB8) } else { WHITE };
+                    let col = if *mode == 2 { if theme::is_light() { Color32::from_gray(0x50) } else { Color32::from_gray(0xB8) } } else { theme::white() };
                     painter.add(Shape::line(pts.clone(), Stroke::new(2.6_f32, Color32::from_black_alpha(120))));
                     painter.add(Shape::line(pts.clone(), Stroke::new(1.4_f32, col)));
                     let first = pts[0];
@@ -548,7 +557,7 @@ impl Sable {
                         for k in (0..n).step_by(2) {
                             let s = first + dir * (k as f32 * 7.0);
                             let e = first + dir * ((k as f32 + 1.0) * 7.0).min(len);
-                            painter.line_segment([s, e], Stroke::new(1.3_f32, Color32::from_white_alpha(190)));
+                            painter.line_segment([s, e], Stroke::new(1.3_f32, theme::accent_alpha(190)));
                         }
                     }
                 }
@@ -557,21 +566,21 @@ impl Sable {
                 let a = to_screen(*start);
                 let b = to_screen(*current);
                 painter.line_segment([a, b], Stroke::new(4.0_f32, Color32::from_black_alpha(150)));
-                painter.line_segment([a, b], Stroke::new(1.8_f32, WHITE));
-                painter.circle_stroke(a, 6.0, Stroke::new(2.0_f32, WHITE));
-                painter.circle_stroke(b, 6.0, Stroke::new(2.0_f32, WHITE));
-                painter.circle_filled(b, 2.6, WHITE);
+                painter.line_segment([a, b], Stroke::new(1.8_f32, theme::white()));
+                painter.circle_stroke(a, 6.0, Stroke::new(2.0_f32, theme::white()));
+                painter.circle_stroke(b, 6.0, Stroke::new(2.0_f32, theme::white()));
+                painter.circle_filled(b, 2.6, theme::white());
             }
             Some(Drag::Shape { tool, start, current }) => {
                 let a = to_screen(*start);
                 let b = to_screen(*current);
                 let under = Stroke::new(3.0_f32, Color32::from_black_alpha(120));
-                let over = Stroke::new(1.6_f32, WHITE);
+                let over = Stroke::new(1.6_f32, theme::white());
                 match tool {
                     Tool::Line => {
                         let w = (self.shape_width * self.zoom).clamp(2.0, 22.0);
                         painter.line_segment([a, b], Stroke::new(w + 2.0, Color32::from_black_alpha(110)));
-                        painter.line_segment([a, b], Stroke::new(w, Color32::from_white_alpha(225)));
+                        painter.line_segment([a, b], Stroke::new(w, theme::accent_alpha(225)));
                     }
                     Tool::Rect => {
                         let r = Rect::from_two_pos(a, b);
@@ -613,7 +622,7 @@ fn sel_screen(img: Rect, x: f32, y: f32, zoom: f32) -> Pos2 {
 fn paint_selection(painter: &egui::Painter, img: Rect, zoom: f32, sel: &Selection, phase: f32, handles: bool) {
     let b = sel.bounds();
     let rect = Rect::from_min_max(sel_screen(img, b.x0 as f32, b.y0 as f32, zoom), sel_screen(img, b.x1 as f32, b.y1 as f32, zoom));
-    let under = Stroke::new(2.4_f32, Color32::from_black_alpha(110));
+    let under = Stroke::new(2.4_f32, if theme::is_light() { Color32::from_white_alpha(150) } else { Color32::from_black_alpha(110) });
     let segs = sel.outline();
     let clip = painter.with_clip_rect(img.expand(1.0));
     // Dark under-stroke first so the ants stay visible on both light and dark pixels.
@@ -651,8 +660,8 @@ fn paint_selection(painter: &egui::Painter, img: Rect, zoom: f32, sel: &Selectio
         let hs = 7.0;
         for p in pts {
             let r = Rect::from_center_size(p, Vec2::splat(hs));
-            painter.rect_filled(r, 2.5, WHITE);
-            painter.rect_stroke(r, 2.5, Stroke::new(1.0_f32, Color32::from_black_alpha(170)), StrokeKind::Outside);
+            painter.rect_filled(r, 2.5, theme::white());
+            painter.rect_stroke(r, 2.5, Stroke::new(1.0_f32, theme::black()), StrokeKind::Outside);
         }
     }
 }

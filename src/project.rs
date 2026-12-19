@@ -17,8 +17,58 @@ fn err<E: std::fmt::Display>(context: &str, e: E) -> String {
     format!("{context}: {e}")
 }
 
-/// Save all layers, blend settings, opacity and the active layer to a `.sbl` file.
+fn extension(path: &Path) -> String {
+    path.extension().and_then(|e| e.to_str()).map(|s| s.to_ascii_lowercase()).unwrap_or_default()
+}
+
+/// True for every layered format Sable can open and save: `.sbl`, `.psd`/`.psb`
+/// and GIMP `.xcf`.
+pub fn is_layered_path(path: &Path) -> bool {
+    matches!(extension(path).as_str(), "sbl" | "psd" | "psb" | "xcf")
+}
+
+/// Human-readable name of the layered format a path refers to.
+pub fn format_label(path: &Path) -> Option<&'static str> {
+    match extension(path).as_str() {
+        "sbl" => Some("Sable project"),
+        "psd" | "psb" => Some("Photoshop document"),
+        "xcf" => Some("GIMP project"),
+        _ => None,
+    }
+}
+
+/// Save the layered document in the format implied by the file extension:
+/// `.psd` writes a Photoshop file, `.xcf` a GIMP file, anything else `.sbl`.
 pub fn save_project(doc: &Document, path: &Path) -> Result<(), String> {
+    match extension(path).as_str() {
+        "psd" => {
+            let bytes = crate::psd::encode(doc)?;
+            std::fs::write(path, bytes).map_err(|e| err("write failed", e))
+        }
+        "xcf" => {
+            let bytes = crate::xcf::encode(doc);
+            std::fs::write(path, bytes).map_err(|e| err("write failed", e))
+        }
+        _ => save_sbl(doc, path),
+    }
+}
+
+/// Load a layered `.sbl`, `.psd`/`.psb` or `.xcf` document.
+pub fn load_project(path: &Path) -> Result<Document, String> {
+    let ext = extension(path);
+    if ext == "psd" || ext == "psb" || ext == "xcf" {
+        let bytes = std::fs::read(path).map_err(|e| err("could not read file", e))?;
+        let mut doc = if ext == "xcf" { crate::xcf::decode(&bytes)? } else { crate::psd::decode(&bytes)? };
+        doc.title = path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "Untitled".into());
+        doc.path = Some(path.to_path_buf());
+        doc.dirty = false;
+        return Ok(doc);
+    }
+    load_sbl(path)
+}
+
+/// Save all layers, blend settings, opacity and the active layer to a `.sbl` file.
+fn save_sbl(doc: &Document, path: &Path) -> Result<(), String> {
     let io = || -> Result<(), String> {
         let file = File::create(path).map_err(|e| err("could not create file", e))?;
         let mut w = BufWriter::new(file);
@@ -56,7 +106,7 @@ pub fn save_project(doc: &Document, path: &Path) -> Result<(), String> {
 }
 
 /// Load a layered `.sbl` project. Returns the document or a readable error.
-pub fn load_project(path: &Path) -> Result<Document, String> {
+fn load_sbl(path: &Path) -> Result<Document, String> {
     let bytes = std::fs::read(path).map_err(|e| err("could not read file", e))?;
     let mut r = Cursor::new(bytes.as_slice());
 
@@ -194,6 +244,54 @@ mod tests {
         assert!((l.opacity - 0.5).abs() < 1e-6);
         assert!(!l.visible);
         assert_eq!(l.pixels.get_pixel(3, 4).0, [10, 20, 30, 200]);
+    }
+
+    #[test]
+    fn project_dispatch_psd_xcf() {
+        let mut doc = Document::blank(40, 30, false);
+        let mut top = image::RgbaImage::new(40, 30);
+        top.put_pixel(5, 6, image::Rgba([200, 100, 50, 128]));
+        let mut layer = Layer::new(2, "Top layer", top);
+        layer.blend = BlendMode::Overlay;
+        layer.opacity = 0.75;
+        doc.state.layers.push(layer);
+        doc.state.active = 1;
+        for ext in ["psd", "xcf"] {
+            let path = std::env::temp_dir().join(format!("sable-test-{}.{ext}", std::process::id()));
+            save_project(&doc, &path).unwrap();
+            assert!(is_layered_path(&path));
+            let loaded = load_project(&path).unwrap();
+            let _ = std::fs::remove_file(&path);
+            assert_eq!(loaded.state.width, 40);
+            assert_eq!(loaded.state.layers.len(), 2);
+            let l = &loaded.state.layers[1];
+            assert_eq!(l.name, "Top layer");
+            assert_eq!(l.blend, BlendMode::Overlay);
+            assert!((l.opacity - 0.75).abs() < 0.01);
+            assert_eq!(l.pixels.get_pixel(5, 6).0, [200, 100, 50, 128]);
+            assert_eq!(l.pixels.get_pixel(0, 0).0[3], 0);
+            assert_eq!(loaded.state.layers[0].pixels.get_pixel(0, 0).0, [255, 255, 255, 255]);
+        }
+    }
+
+    #[test]
+    fn every_blend_mode_survives_psd_and_xcf() {
+        for ext in ["psd", "xcf"] {
+            let mut doc = Document::blank(8, 8, false);
+            let mut expect = Vec::new();
+            for (i, m) in BlendMode::ALL.iter().enumerate() {
+                let mut l = Layer::new(i as u64 + 2, format!("Layer {}", m.label()), image::RgbaImage::from_pixel(8, 8, image::Rgba([10, 20, 30, 255])));
+                l.blend = *m;
+                expect.push(*m);
+                doc.state.layers.push(l);
+            }
+            let path = std::env::temp_dir().join(format!("sable-modes-{}.{ext}", std::process::id()));
+            save_project(&doc, &path).unwrap();
+            let loaded = load_project(&path).unwrap();
+            let _ = std::fs::remove_file(&path);
+            let got: Vec<BlendMode> = loaded.state.layers.iter().skip(1).map(|l| l.blend).collect();
+            assert_eq!(got, expect, "blend modes through .{ext}");
+        }
     }
 
     #[test]

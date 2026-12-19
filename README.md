@@ -5,6 +5,13 @@ panels and a single white accent give it the feel of a native creative app,
 while the whole UI stays strictly black, white and grey. It uses the standard
 Windows title bar, so minimise, maximise, snap and close work the usual way.
 
+**Dark and Light appearance** — switch any time from the View menu; the choice
+is remembered between sessions and the native title bar follows along. Sable
+opens and saves layered Photoshop (`.psd`) and GIMP (`.xcf`) projects as well
+as its own `.sbl` files.
+
+![Sable in light mode](docs/light-mode.png)
+
 ![Sable](docs/screenshot.png)
 
 ## Download
@@ -53,8 +60,10 @@ Foreground** and **Fill with Background** fill the selection in one action, and
 **Stroke Selection** draws an outline around it (width, opacity and colour).
 
 **Layers** — add, duplicate, delete, reorder, rename (double-click), toggle
-visibility, opacity, 8 blend modes (Normal, Multiply, Screen, Overlay, Darken,
-Lighten, Add, Difference), Merge Down and Merge Visible.
+visibility, opacity, 19 blend modes (Normal, Multiply, Screen, Overlay, Darken,
+Lighten, Add, Difference, Color Dodge, Color Burn, Linear Burn, Hard Light,
+Soft Light, Vivid Light, Linear Light, Pin Light, Subtract, Divide, Exclusion),
+Merge Down and Merge Visible.
 
 **History** — the sidebar lists every step by name (including "Initial state");
 click any entry to jump back or forward, or use `Ctrl+Z` / `Ctrl+Shift+Z`.
@@ -65,12 +74,18 @@ offsets, quick 90° rotate buttons and Reset. Pixels that fall outside the
 canvas after scaling or rotating become transparent.
 
 **Image menu** — Desaturate, Invert, Auto Contrast, Levels…, Curves…,
-Hue/Saturation…, Brightness & Contrast…, Crop to Selection, Image Size…,
-Canvas Size… (grow or shrink around one of nine anchors), Flatten Image, flips
-and 90° rotations.
+Hue/Saturation…, Brightness & Contrast…, Exposure…, Vibrance…, Color
+Balance…, Crop to Selection, Image Size…, Canvas Size… (grow or shrink around
+one of nine anchors), Flatten Image, flips and 90° rotations.
 
-**Filter menu** — Gaussian Blur, Unsharp Mask, Add Noise, Emboss, Find Edges,
-Vignette, Pixelate, Threshold and Posterize, all with live preview and cancel.
+**Filter menu** — Gaussian Blur, Unsharp Mask, Add Noise, Motion Blur… (distance
+and angle), Radial Blur (zoom)…, Twirl…, Ripple…, High Pass…, Emboss, Find
+Edges, Vignette, Pixelate, Threshold and Posterize, all with live preview and
+cancel.
+
+**Adjustment dialogs** — Levels, Curves, Hue/Saturation, Brightness & Contrast,
+Exposure (stops and offset), Vibrance and Color Balance (cyan/red,
+magenta/green, yellow/blue) all preview live on the active layer.
 
 **Adjustment dialogs** — Levels shows a live histogram with input black/white,
 gamma, input white, output black and output white, plus Auto levels and Reset.
@@ -86,12 +101,22 @@ resets them to black and white.
 **Files**
 
 - Open PNG, JPEG, BMP, GIF, TIFF, WebP or ICO images as a new flattened layer.
-- Save layered projects as `.sbl` (lossless PNG-encoded layers).
+- Open layered projects: Sable `.sbl`, Adobe Photoshop `.psd` / `.psb` and GIMP
+  `.xcf`. Layers keep their names, stacking order, visibility, opacity and blend
+  mode. Photoshop layer groups are flattened on import and layer masks are
+  applied to the layer's alpha; GIMP masks are applied too. Pixel layers and
+  RGB / grayscale / indexed 8-bit XCF files are supported.
+- Save layered projects as `.sbl`, Photoshop `.psd` or GIMP `.xcf` — pick the
+  format in Save As. PSD files are written as 8-bit RGB with a merged preview
+  that other viewers can show; XCF files use RLE-compressed tiles and open in
+  GIMP. Adjustment layers, text layers and smart objects without pixels are
+  skipped on import.
 - Export the flattened image as PNG, JPEG, BMP or TIFF.
 - Unsaved changes are protected with a Save / Don't Save / Cancel prompt.
 
 **View** — Fit to window, zoom to pointer with `Ctrl` + scroll (plain scroll
-pans), actual size, a guides overlay, and a live zoom readout.
+pans), actual size, a guides overlay, a live zoom readout, and the Dark / Light
+appearance switch.
 
 ## Keyboard shortcuts
 
@@ -117,12 +142,14 @@ pans), actual size, a guides overlay, and a live zoom readout.
 | File | Purpose |
 | --- | --- |
 | `src/main.rs` | Window creation (native title bar, auto-fitted to the monitor) |
-| `src/theme.rs` | Monochrome palette and rounded egui styling |
-| `src/platform.rs` | Platform touches: Windows 11 rounded corners / dark frame, window fit |
+| `src/theme.rs` | Runtime Dark / Light monochrome palettes, saved preference and rounded egui styling |
+| `src/platform.rs` | Platform touches: Windows 11 rounded corners, title bar dark/light caption colours, window fit |
 | `src/doc.rs` | Document model: layers, blend modes, pixel-mask selections, labelled undo/redo history |
 | `src/ops.rs` | Pixel operations: brush, clone, dodge/burn, line, bucket, gradient, SDF shapes, text, stroke, transform |
 | `src/filters.rs` | Adjustments and filters (selection-aware), Levels, Curves, Hue/Saturation |
-| `src/project.rs` | `.sbl` project format and image export |
+| `src/project.rs` | `.sbl` project format, PSD / XCF dispatch and image export |
+| `src/psd.rs` | Photoshop `.psd` / `.psb` read and write (via `ag-psd`) |
+| `src/xcf.rs` | GIMP `.xcf` read and write (own RLE / zlib tile codec) |
 | `src/icons.rs` | Hand-drawn vector icon set |
 | `src/app.rs` | Editor state machine: tools, drags, layers, files, clipboard |
 | `src/ui.rs` | Top-level frame, header, shortcuts, canvas painting and overlays |

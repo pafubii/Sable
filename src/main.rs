@@ -8,8 +8,10 @@ mod ops;
 mod panels;
 mod platform;
 mod project;
+mod psd;
 mod theme;
 mod ui;
+mod xcf;
 
 use eframe::egui;
 

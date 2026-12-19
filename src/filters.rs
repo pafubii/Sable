@@ -48,6 +48,14 @@ pub enum FilterKind {
     Pixelate { size: u32 },
     Threshold { level: f32 },
     Posterize { levels: u32 },
+    Exposure { exposure: f32, offset: f32 },
+    Vibrance { vibrance: f32, saturation: f32 },
+    ColorBalance { red: f32, green: f32, blue: f32 },
+    MotionBlur { distance: f32, angle: f32 },
+    RadialBlur { amount: f32 },
+    Twirl { angle: f32 },
+    Ripple { strength: f32 },
+    HighPass { radius: f32 },
 }
 
 impl FilterKind {
@@ -95,6 +103,38 @@ impl FilterKind {
         FilterKind::Posterize { levels: 5 }
     }
 
+    pub fn exposure() -> Self {
+        FilterKind::Exposure { exposure: 0.0, offset: 0.0 }
+    }
+
+    pub fn vibrance() -> Self {
+        FilterKind::Vibrance { vibrance: 0.0, saturation: 0.0 }
+    }
+
+    pub fn color_balance() -> Self {
+        FilterKind::ColorBalance { red: 0.0, green: 0.0, blue: 0.0 }
+    }
+
+    pub fn motion_blur() -> Self {
+        FilterKind::MotionBlur { distance: 24.0, angle: 0.0 }
+    }
+
+    pub fn radial_blur() -> Self {
+        FilterKind::RadialBlur { amount: 20.0 }
+    }
+
+    pub fn twirl() -> Self {
+        FilterKind::Twirl { angle: 90.0 }
+    }
+
+    pub fn ripple() -> Self {
+        FilterKind::Ripple { strength: 12.0 }
+    }
+
+    pub fn high_pass() -> Self {
+        FilterKind::HighPass { radius: 4.0 }
+    }
+
     pub fn title(&self) -> &'static str {
         match self {
             FilterKind::Desaturate => "Desaturate",
@@ -113,6 +153,14 @@ impl FilterKind {
             FilterKind::Pixelate { .. } => "Pixelate",
             FilterKind::Threshold { .. } => "Threshold",
             FilterKind::Posterize { .. } => "Posterize",
+            FilterKind::Exposure { .. } => "Exposure",
+            FilterKind::Vibrance { .. } => "Vibrance",
+            FilterKind::ColorBalance { .. } => "Color Balance",
+            FilterKind::MotionBlur { .. } => "Motion Blur",
+            FilterKind::RadialBlur { .. } => "Radial Blur (Zoom)",
+            FilterKind::Twirl { .. } => "Twirl",
+            FilterKind::Ripple { .. } => "Ripple",
+            FilterKind::HighPass { .. } => "High Pass",
         }
     }
 
@@ -383,8 +431,193 @@ impl FilterKind {
                     p.0[2] = v;
                 }
             }
+            FilterKind::Exposure { exposure, offset } => {
+                let f = 2f32.powf(exposure.clamp(-5.0, 5.0));
+                let off = offset / 255.0;
+                for p in px.pixels_mut() {
+                    if p.0[3] == 0 {
+                        continue;
+                    }
+                    for ch in 0..3 {
+                        p.0[ch] = to_u8(p.0[ch] as f32 / 255.0 * f + off);
+                    }
+                }
+            }
+            FilterKind::Vibrance { vibrance, saturation } => {
+                let sat = saturation.clamp(-100.0, 100.0) / 100.0;
+                let vib = vibrance.clamp(-100.0, 100.0) / 100.0;
+                for p in px.pixels_mut() {
+                    if p.0[3] == 0 {
+                        continue;
+                    }
+                    let (h, s, l) = rgb_to_hsl(p.0[0], p.0[1], p.0[2]);
+                    // Vibrance boosts muted colours more than already saturated ones.
+                    let boost = sat + vib * (1.0 - s).max(0.0);
+                    let s2 = (s * (1.0 + boost)).clamp(0.0, 1.0);
+                    let (r, g, b) = hsl_to_rgb(h, s2, l);
+                    p.0[0] = to_u8(r);
+                    p.0[1] = to_u8(g);
+                    p.0[2] = to_u8(b);
+                }
+            }
+            FilterKind::ColorBalance { red, green, blue } => {
+                // Photo-style colour balance weighted toward the midtones.
+                let d = [red.clamp(-100.0, 100.0) * 0.005, green.clamp(-100.0, 100.0) * 0.005, blue.clamp(-100.0, 100.0) * 0.005];
+                for p in px.pixels_mut() {
+                    if p.0[3] == 0 {
+                        continue;
+                    }
+                    let l = luma(p.0[0], p.0[1], p.0[2]) as f32 / 255.0;
+                    let w = (4.0 * l * (1.0 - l)).clamp(0.0, 1.0);
+                    for ch in 0..3 {
+                        p.0[ch] = to_u8(p.0[ch] as f32 / 255.0 + d[ch] * w);
+                    }
+                }
+            }
+            FilterKind::MotionBlur { distance, angle } => {
+                let n = distance.round().max(1.0) as usize;
+                if n <= 1 {
+                    return;
+                }
+                let premul = to_premul(px);
+                let (sin, cos) = angle.to_radians().sin_cos();
+                let half = (n as f32 - 1.0) * 0.5;
+                let inv = 1.0 / n as f32;
+                let mut out = vec![[0.0f32; 4]; w * h];
+                for y in 0..h {
+                    for x in 0..w {
+                        let mut sum = [0.0f32; 4];
+                        for i in 0..n {
+                            let t = i as f32 - half;
+                            let sx = (x as f32 + t * cos).round().clamp(0.0, (w - 1) as f32) as usize;
+                            let sy = (y as f32 + t * sin).round().clamp(0.0, (h - 1) as f32) as usize;
+                            let p = premul[sy * w + sx];
+                            for c in 0..4 {
+                                sum[c] += p[c];
+                            }
+                        }
+                        out[y * w + x] = [sum[0] * inv, sum[1] * inv, sum[2] * inv, sum[3] * inv];
+                    }
+                }
+                from_premul_into(px, &out);
+            }
+            FilterKind::RadialBlur { amount } => {
+                let k = amount.clamp(0.0, 100.0) / 100.0 * 0.5;
+                if k <= 0.001 {
+                    return;
+                }
+                let premul = to_premul(px);
+                let cx = (w as f32 - 1.0) * 0.5;
+                let cy = (h as f32 - 1.0) * 0.5;
+                let steps = 14usize;
+                let inv = 1.0 / steps as f32;
+                let mut out = vec![[0.0f32; 4]; w * h];
+                for y in 0..h {
+                    for x in 0..w {
+                        let dx = x as f32 - cx;
+                        let dy = y as f32 - cy;
+                        let mut sum = [0.0f32; 4];
+                        for i in 0..steps {
+                            // Sample progressively further toward the centre (zoom).
+                            let t = i as f32 * inv * k;
+                            let p = sample_premul(&premul, w, h, cx + dx * (1.0 - t), cy + dy * (1.0 - t));
+                            for c in 0..4 {
+                                sum[c] += p[c];
+                            }
+                        }
+                        out[y * w + x] = [sum[0] * inv, sum[1] * inv, sum[2] * inv, sum[3] * inv];
+                    }
+                }
+                from_premul_into(px, &out);
+            }
+            FilterKind::Twirl { angle } => {
+                let ang = angle.to_radians();
+                if ang.abs() < 1e-4 {
+                    return;
+                }
+                let premul = to_premul(px);
+                let cx = (w as f32 - 1.0) * 0.5;
+                let cy = (h as f32 - 1.0) * 0.5;
+                let rmax = (w.min(h) as f32) * 0.5;
+                let mut out = vec![[0.0f32; 4]; w * h];
+                for y in 0..h {
+                    for x in 0..w {
+                        let dx = x as f32 - cx;
+                        let dy = y as f32 - cy;
+                        let r = (dx * dx + dy * dy).sqrt();
+                        if r >= rmax || rmax <= 0.0 {
+                            out[y * w + x] = premul[y * w + x];
+                            continue;
+                        }
+                        // Rotation falls off smoothly toward the edge of the circle.
+                        let a = ang * (1.0 - r / rmax).powi(2);
+                        let (sin, cos) = a.sin_cos();
+                        let sx = cx + dx * cos + dy * sin;
+                        let sy = cy - dx * sin + dy * cos;
+                        out[y * w + x] = sample_premul(&premul, w, h, sx, sy);
+                    }
+                }
+                from_premul_into(px, &out);
+            }
+            FilterKind::Ripple { strength } => {
+                let amp = strength.clamp(-60.0, 60.0);
+                if amp.abs() < 0.01 {
+                    return;
+                }
+                let premul = to_premul(px);
+                let lambda = 32.0f32;
+                let tau = std::f32::consts::TAU;
+                let mut out = vec![[0.0f32; 4]; w * h];
+                for y in 0..h {
+                    for x in 0..w {
+                        let fx = x as f32;
+                        let fy = y as f32;
+                        let dx = amp * (tau * fy / lambda).sin();
+                        let dy = amp * (tau * fx / lambda).cos();
+                        out[y * w + x] = sample_premul(&premul, w, h, fx + dx, fy + dy);
+                    }
+                }
+                from_premul_into(px, &out);
+            }
+            FilterKind::HighPass { radius } => {
+                let r = radius.round().max(1.0) as usize;
+                let premul = to_premul(px);
+                let blurred = blur_premul(&premul, w, h, r);
+                let mut out = vec![[0.0f32; 4]; w * h];
+                for i in 0..w * h {
+                    let a = premul[i][3];
+                    for c in 0..3 {
+                        // Mid-grey plus the detail the blur removed.
+                        out[i][c] = (0.5 * a + (premul[i][c] - blurred[i][c])).clamp(0.0, a);
+                    }
+                    out[i][3] = a;
+                }
+                from_premul_into(px, &out);
+            }
         }
     }
+}
+
+/// Bilinear sample of a premultiplied buffer with edge clamping.
+fn sample_premul(buf: &[[f32; 4]], w: usize, h: usize, x: f32, y: f32) -> [f32; 4] {
+    if w == 0 || h == 0 {
+        return [0.0; 4];
+    }
+    let x = x.clamp(0.0, (w - 1) as f32);
+    let y = y.clamp(0.0, (h - 1) as f32);
+    let x0 = x.floor() as usize;
+    let y0 = y.floor() as usize;
+    let x1 = (x0 + 1).min(w - 1);
+    let y1 = (y0 + 1).min(h - 1);
+    let fx = x - x0 as f32;
+    let fy = y - y0 as f32;
+    let mut out = [0.0f32; 4];
+    for c in 0..4 {
+        let top = buf[y0 * w + x0][c] * (1.0 - fx) + buf[y0 * w + x1][c] * fx;
+        let bot = buf[y1 * w + x0][c] * (1.0 - fx) + buf[y1 * w + x1][c] * fx;
+        out[c] = top * (1.0 - fy) + bot * fy;
+    }
+    out
 }
 
 /// Build a 256-entry tone curve from sorted control points using a monotone
@@ -731,5 +964,126 @@ mod tests {
                 assert_eq!(img.get_pixel(x, y), img.get_pixel(0, 0));
             }
         }
+    }
+    #[test]
+    fn exposure_doubles_with_one_stop() {
+        let mut img = RgbaImage::from_pixel(2, 1, Rgba([60, 30, 10, 255]));
+        FilterKind::Exposure { exposure: 0.0, offset: 0.0 }.apply(&mut img);
+        assert_eq!(img.get_pixel(0, 0).0, [60, 30, 10, 255]);
+        FilterKind::Exposure { exposure: 1.0, offset: 0.0 }.apply(&mut img);
+        let p = img.get_pixel(0, 0).0;
+        assert!((p[0] as i32 - 120).abs() <= 1 && (p[1] as i32 - 60).abs() <= 1, "got {p:?}");
+        FilterKind::Exposure { exposure: -1.0, offset: 40.0 }.apply(&mut img);
+        assert!(img.get_pixel(0, 0).0[0] > 60, "offset lifts the shadows");
+    }
+
+    #[test]
+    fn vibrance_is_neutral_at_zero_and_toned_down_at_minus_100() {
+        let mut img = RgbaImage::from_pixel(2, 1, Rgba([200, 100, 50, 255]));
+        let orig = img.clone();
+        FilterKind::Vibrance { vibrance: 0.0, saturation: 0.0 }.apply(&mut img);
+        assert_eq!(img, orig);
+        FilterKind::Vibrance { vibrance: 0.0, saturation: -100.0 }.apply(&mut img);
+        let p = img.get_pixel(0, 0).0;
+        assert!((p[0] as i32 - p[2] as i32).abs() < 10, "fully desaturated, got {p:?}");
+        // On an already saturated colour, Vibrance boosts less than Saturation.
+        let mut a = RgbaImage::from_pixel(1, 1, Rgba([230, 60, 60, 255]));
+        let mut b = a.clone();
+        FilterKind::Vibrance { vibrance: 100.0, saturation: 0.0 }.apply(&mut a);
+        FilterKind::Vibrance { vibrance: 0.0, saturation: 100.0 }.apply(&mut b);
+        let spread = |i: &RgbaImage| {
+            let p = i.get_pixel(0, 0).0;
+            p[0] as i32 - p[2] as i32
+        };
+        let base = spread(&RgbaImage::from_pixel(1, 1, Rgba([230, 60, 60, 255])));
+        assert!(spread(&a) > base && spread(&a) < spread(&b), "vibrance {} saturation {} base {base}", spread(&a), spread(&b));
+    }
+
+    #[test]
+    fn color_balance_shifts_midtones() {
+        let mut img = RgbaImage::from_pixel(2, 1, Rgba([128, 128, 128, 255]));
+        FilterKind::ColorBalance { red: 100.0, green: 0.0, blue: -100.0 }.apply(&mut img);
+        let p = img.get_pixel(0, 0).0;
+        assert_eq!(p[0], 255);
+        assert_eq!(p[1], 128);
+        assert!(p[2] <= 1, "blue should drop to black, got {}", p[2]);
+        // Pure black and white have no midtone weight.
+        let mut img = RgbaImage::from_pixel(2, 1, Rgba([0, 0, 0, 255]));
+        FilterKind::ColorBalance { red: 100.0, green: 100.0, blue: 100.0 }.apply(&mut img);
+        assert_eq!(img.get_pixel(0, 0).0, [0, 0, 0, 255]);
+    }
+
+    #[test]
+    fn motion_blur_smears_along_its_axis() {
+        let mut img = RgbaImage::from_pixel(30, 10, Rgba([0, 0, 0, 255]));
+        for y in 0..10 {
+            for x in 15..30 {
+                img.put_pixel(x, y, Rgba([255, 255, 255, 255]));
+            }
+        }
+        let orig = img.clone();
+        FilterKind::MotionBlur { distance: 1.0, angle: 45.0 }.apply(&mut img);
+        assert_eq!(img, orig, "a 1 px motion blur is a no-op");
+        FilterKind::MotionBlur { distance: 21.0, angle: 0.0 }.apply(&mut img);
+        let edge = img.get_pixel(15, 5).0[0];
+        assert!(edge > 40 && edge < 160, "vertical edge should soften, got {edge}");
+        assert_eq!(img.get_pixel(2, 5).0[0], 0, "far pixels stay black");
+        assert_eq!(img.get_pixel(27, 5).0[0], 255, "far pixels stay white");
+    }
+
+    #[test]
+    fn radial_blur_keeps_flat_colour_and_centre() {
+        let mut flat = RgbaImage::from_pixel(16, 16, Rgba([80, 160, 200, 255]));
+        FilterKind::RadialBlur { amount: 40.0 }.apply(&mut flat);
+        for p in flat.pixels() {
+            assert_eq!(p.0, [80, 160, 200, 255]);
+        }
+        let mut img = pixels();
+        let orig = img.clone();
+        FilterKind::RadialBlur { amount: 0.0 }.apply(&mut img);
+        assert_eq!(img, orig, "zero amount is a no-op");
+        FilterKind::RadialBlur { amount: 50.0 }.apply(&mut img);
+        assert_eq!(img.get_pixel(0, 0).0[3], 255);
+    }
+
+    #[test]
+    fn twirl_and_ripple_are_neutral_at_zero_and_keep_flat_colour() {
+        let mut img = pixels();
+        let orig = img.clone();
+        FilterKind::Twirl { angle: 0.0 }.apply(&mut img);
+        FilterKind::Ripple { strength: 0.0 }.apply(&mut img);
+        assert_eq!(img, orig);
+        let mut flat = RgbaImage::from_pixel(24, 24, Rgba([30, 90, 150, 255]));
+        FilterKind::Twirl { angle: 180.0 }.apply(&mut flat);
+        FilterKind::Ripple { strength: 8.0 }.apply(&mut flat);
+        for (x, y, p) in flat.enumerate_pixels() {
+            assert!((p.0[0] as i32 - 30).abs() <= 1 && (p.0[2] as i32 - 150).abs() <= 1, "at {x},{y}: {:?}", p.0);
+        }
+        // Twirl actually moves pixels: corners of the inner square rotate.
+        let mut img = pixels();
+        FilterKind::Twirl { angle: 120.0 }.apply(&mut img);
+        assert_ne!(img, orig);
+        let mut img = pixels();
+        FilterKind::Ripple { strength: 6.0 }.apply(&mut img);
+        assert_ne!(img, orig);
+    }
+
+    #[test]
+    fn high_pass_turns_flat_areas_mid_grey_and_keeps_edges() {
+        let mut flat = RgbaImage::from_pixel(20, 20, Rgba([200, 100, 50, 255]));
+        FilterKind::HighPass { radius: 4.0 }.apply(&mut flat);
+        for p in flat.pixels() {
+            assert_eq!(p.0, [128, 128, 128, 255]);
+        }
+        let mut img = RgbaImage::from_pixel(30, 30, Rgba([100, 100, 100, 255]));
+        for y in 0..30 {
+            for x in 15..30 {
+                img.put_pixel(x, y, Rgba([220, 220, 220, 255]));
+            }
+        }
+        FilterKind::HighPass { radius: 3.0 }.apply(&mut img);
+        assert!(img.get_pixel(15, 15).0[0] > 140, "bright side of the edge lifts: {:?}", img.get_pixel(15, 15).0);
+        assert!(img.get_pixel(14, 15).0[0] < 116, "dark side of the edge dips: {:?}", img.get_pixel(14, 15).0);
+        assert!((img.get_pixel(2, 15).0[0] as i32 - 128).abs() <= 2);
     }
 }

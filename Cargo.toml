@@ -1,6 +1,6 @@
 [package]
 name = "sable"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 description = "Sable — a lightweight, monochrome image editor with a soft macOS feel."
 license = "MIT"
@@ -11,6 +11,8 @@ image = "0.25.5"
 rfd = "0.15.1"
 ab_glyph = "0.2.29"
 raw-window-handle = "0.6.2"
+ag-psd = "0.3.0"
+flate2 = "1"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_UI_WindowsAndMessaging"] }
