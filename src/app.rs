@@ -656,7 +656,9 @@ impl Sable {
         match sel.invert() {
             Some(inv) => self.set_selection(Some(inv), "Invert Selection"),
             None => {
-                self.set_status("Inverting that selection leaves nothing selected");
+                // Everything was selected, so the inverted selection is empty.
+                self.set_selection(None, "Invert Selection");
+                self.set_status("Selection inverted — nothing is selected now");
             }
         }
     }

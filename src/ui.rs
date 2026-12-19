@@ -99,9 +99,16 @@ impl Sable {
         let cs = Modifiers { command: true, shift: true, ..Modifiers::NONE };
         let ca = Modifiers { command: true, alt: true, ..Modifiers::NONE };
         let none = Modifiers::NONE;
+        let alt = Modifiers::ALT;
+        let shift_only = Modifiers::SHIFT;
         let shift = ctx.input(|i| i.modifiers.shift);
 
-        let consume = |mods: Modifiers, key: Key| ctx.input_mut(|i| i.consume_key(mods, key));
+        // Exact matching: extra Shift/Alt on the pressed combo never counts as a
+        // match, so Ctrl+Shift+N does not also fire the Ctrl+N shortcut.
+        let consume = |mods: Modifiers, key: Key| ctx.input_mut(|i| consume_exact(i, mods, key));
+        // Plain-letter shortcuts (tools, colours, brackets) also accept a held
+        // Shift, e.g. Shift+M switches back to the rectangular marquee.
+        let letter = |key: Key| consume(none, key) || consume(shift_only, key);
 
         if consume(cs, Key::S) {
             self.save_project_as();
@@ -184,11 +191,14 @@ impl Sable {
             self.add_layer();
             return;
         }
-        if consume(cs, Key::Delete) || consume(ca, Key::D) {
+        // Note: Ctrl+Shift+Delete can't be used here — egui-winit turns Shift+Delete
+        // into a Cut event on Windows before the app ever sees the key. Photoshop's
+        // Alt+Delete (foreground) and Ctrl+Delete (background) work fine instead.
+        if consume(alt, Key::Delete) || consume(alt, Key::Backspace) || consume(ca, Key::D) {
             self.fill_selected(self.fg, "Fill");
             return;
         }
-        if consume(cs, Key::Backspace) || consume(ca, Key::Backspace) {
+        if consume(cmd, Key::Delete) || consume(cs, Key::Backspace) || consume(ca, Key::Backspace) {
             self.fill_selected(self.bg, "Fill");
             return;
         }
@@ -203,14 +213,15 @@ impl Sable {
         // Arrow keys nudge the active layer while the Move tool is in use.
         if self.tool == Tool::Move {
             let step = if shift { 10 } else { 1 };
+            let arrow_mods = if shift { shift_only } else { none };
             let mut d = (0i32, 0i32);
-            if consume(none, Key::ArrowLeft) {
+            if consume(arrow_mods, Key::ArrowLeft) {
                 d = (-step, 0);
-            } else if consume(none, Key::ArrowRight) {
+            } else if consume(arrow_mods, Key::ArrowRight) {
                 d = (step, 0);
-            } else if consume(none, Key::ArrowUp) {
+            } else if consume(arrow_mods, Key::ArrowUp) {
                 d = (0, -step);
-            } else if consume(none, Key::ArrowDown) {
+            } else if consume(arrow_mods, Key::ArrowDown) {
                 d = (0, step);
             }
             if d != (0, 0) {
@@ -220,7 +231,7 @@ impl Sable {
         }
         // Tool letters
         let pick = |key: Key, tool: Tool, s: &mut Self| -> bool {
-            if s.ctx_consume(ctx, none, key) {
+            if s.ctx_consume(ctx, none, key) || s.ctx_consume(ctx, shift_only, key) {
                 if s.tool != tool {
                     s.tool = tool;
                 }
@@ -232,7 +243,7 @@ impl Sable {
         if pick(Key::V, Tool::Move, self) {
             return;
         }
-        if consume(none, Key::M) {
+        if letter(Key::M) {
             self.tool = if shift && self.tool == Tool::RectSelect { Tool::EllipseSelect } else { Tool::RectSelect };
             return;
         }
@@ -242,7 +253,7 @@ impl Sable {
         if pick(Key::B, Tool::Brush, self) || pick(Key::E, Tool::Eraser, self) || pick(Key::K, Tool::Bucket, self) || pick(Key::G, Tool::Gradient, self) || pick(Key::T, Tool::Text, self) || pick(Key::I, Tool::Eyedropper, self) || pick(Key::H, Tool::Hand, self) || pick(Key::Z, Tool::Zoom, self) {
             return;
         }
-        if consume(none, Key::U) {
+        if letter(Key::U) {
             self.tool = match (shift, self.tool) {
                 (true, Tool::Line) => Tool::Rect,
                 (true, Tool::Rect) => Tool::Ellipse,
@@ -250,29 +261,29 @@ impl Sable {
             };
             return;
         }
-        if consume(none, Key::X) {
+        if letter(Key::X) {
             std::mem::swap(&mut self.fg, &mut self.bg);
             self.set_status("Swapped foreground and background colors");
             return;
         }
-        if consume(none, Key::D) {
+        if letter(Key::D) {
             self.fg = [11, 11, 13];
             self.bg = [255, 255, 255];
             self.set_status("Reset colors: black foreground, white background");
             return;
         }
-        if consume(none, Key::OpenBracket) {
+        if letter(Key::OpenBracket) {
             self.brush_size = (self.brush_size - 4.0).max(1.0);
             return;
         }
-        if consume(none, Key::CloseBracket) {
+        if letter(Key::CloseBracket) {
             self.brush_size = (self.brush_size + 4.0).min(180.0);
             return;
         }
     }
 
     fn ctx_consume(&self, ctx: &Context, mods: Modifiers, key: Key) -> bool {
-        ctx.input_mut(|i| i.consume_key(mods, key))
+        ctx.input_mut(|i| consume_exact(i, mods, key))
     }
 
     fn nudge_layer(&mut self, dx: i32, dy: i32) {
@@ -581,6 +592,20 @@ impl Sable {
     }
 }
 
+/// Like `InputState::consume_key`, but the pressed modifiers must match the
+/// pattern exactly (including Shift and Alt). egui's own `consume_key` ignores
+/// extra Shift/Alt, which would let Ctrl+N swallow Ctrl+Shift+N.
+fn consume_exact(input: &mut egui::InputState, mods: Modifiers, key: Key) -> bool {
+    let before = input.events.len();
+    input.events.retain(|ev| {
+        !matches!(
+            ev,
+            egui::Event::Key { key: k, modifiers: m, pressed: true, .. } if *k == key && m.matches_exact(mods)
+        )
+    });
+    input.events.len() != before
+}
+
 fn sel_screen(img: Rect, x: f32, y: f32, zoom: f32) -> Pos2 {
     img.min + vec2(x * zoom, y * zoom)
 }
@@ -629,5 +654,33 @@ fn paint_selection(painter: &egui::Painter, img: Rect, zoom: f32, sel: &Selectio
             painter.rect_filled(r, 2.5, WHITE);
             painter.rect_stroke(r, 2.5, Stroke::new(1.0_f32, Color32::from_black_alpha(170)), StrokeKind::Outside);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn press(key: Key, modifiers: Modifiers) -> egui::Event {
+        egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }
+    }
+
+    #[test]
+    fn consume_exact_requires_exact_shift_and_alt() {
+        let mut input = egui::InputState::default();
+        let cs = Modifiers { command: true, shift: true, ..Modifiers::NONE };
+        // Ctrl+N must not swallow Ctrl+Shift+N (New Layer) ...
+        input.events.push(press(Key::N, cs));
+        assert!(!consume_exact(&mut input, Modifiers::COMMAND, Key::N));
+        assert_eq!(input.events.len(), 1);
+        // ... and Ctrl+D must not swallow Ctrl+Alt+D (fill with foreground).
+        input.events.push(press(Key::D, Modifiers { command: true, alt: true, ..Modifiers::NONE }));
+        assert!(!consume_exact(&mut input, Modifiers::COMMAND, Key::D));
+        // The exact combos do match, and a press is only consumed once.
+        assert!(consume_exact(&mut input, cs, Key::N));
+        assert!(!consume_exact(&mut input, cs, Key::N));
+        assert_eq!(input.events.len(), 1);
+        assert!(consume_exact(&mut input, Modifiers { command: true, alt: true, ..Modifiers::NONE }, Key::D));
+        assert!(input.events.is_empty());
     }
 }

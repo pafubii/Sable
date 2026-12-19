@@ -1174,8 +1174,8 @@ impl Sable {
                                 hit(menu_item(ui, None, "Invert Selection", "Ctrl+Shift+I", true), Act::InvertSel, &mut act);
                                 hit(menu_item(ui, Some(Icon::Trash), "Clear Selection Contents", "Delete", has_sel), Act::ClearSelection, &mut act);
                                 menu_sep(ui);
-                                hit(menu_item(ui, None, "Fill with Foreground", "Ctrl+Shift+Del", true), Act::FillFg, &mut act);
-                                hit(menu_item(ui, None, "Fill with Background", "Ctrl+Shift+Bksp", true), Act::FillBg, &mut act);
+                                hit(menu_item(ui, None, "Fill with Foreground", "Alt+Del", true), Act::FillFg, &mut act);
+                                hit(menu_item(ui, None, "Fill with Background", "Ctrl+Del", true), Act::FillBg, &mut act);
                                 hit(menu_item(ui, None, "Stroke Selection…", "Ctrl+Shift+Enter", has_sel), Act::StrokeSel, &mut act);
                                 menu_sep(ui);
                                 hit(menu_item(ui, None, "Free Transform…", "Ctrl+T", true), Act::FreeTransform, &mut act);

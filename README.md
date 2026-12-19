@@ -59,9 +59,10 @@ Lighten, Add, Difference), Merge Down and Merge Visible.
 **History** — the sidebar lists every step by name (including "Initial state");
 click any entry to jump back or forward, or use `Ctrl+Z` / `Ctrl+Shift+Z`.
 
-**Transform** — Free Transform (`Ctrl+T`) scales and rotates the active layer or
-selection with live preview: width/height percentages, a rotation angle, and a
-"link proportions" toggle.
+**Transform** — Free Transform (`Ctrl+T`) scales, rotates and moves the active
+layer with a live preview: width/height percentages, a rotation angle, X/Y
+offsets, quick 90° rotate buttons and Reset. Pixels that fall outside the
+canvas after scaling or rotating become transparent.
 
 **Image menu** — Desaturate, Invert, Auto Contrast, Levels…, Curves…,
 Hue/Saturation…, Brightness & Contrast…, Crop to Selection, Image Size…,
@@ -71,11 +72,13 @@ and 90° rotations.
 **Filter menu** — Gaussian Blur, Unsharp Mask, Add Noise, Emboss, Find Edges,
 Vignette, Pixelate, Threshold and Posterize, all with live preview and cancel.
 
-**Adjustment dialogs** — Levels and Hue/Saturation include a live histogram; the
-Curves dialog has an interactive tone curve (click to add a point, drag to
-shape it, double-click to remove it) drawn over the image histogram. Levels
-offers input black/white, gamma and output black/white; Hue/Saturation offers
-hue, saturation and lightness.
+**Adjustment dialogs** — Levels shows a live histogram with input black/white,
+gamma, input white, output black and output white, plus Auto levels and Reset.
+The Curves dialog has an interactive tone curve drawn over the image histogram
+(click to add a point, drag to shape the curve, double-click a point to remove
+it) plus Brighten midtones / Darken midtones / S-curve presets. Hue/Saturation
+offers hue, saturation and lightness. All three preview live and can be
+cancelled.
 
 **Colours** — a monochrome 11-step ramp; `X` swaps foreground/background, `D`
 resets them to black and white.
@@ -100,7 +103,7 @@ pans), actual size, a guides overlay, and a live zoom readout.
 | Select All / Deselect / Invert Selection | `Ctrl+A` / `Ctrl+D` / `Ctrl+Shift+I` |
 | Cut / Copy / Paste as new layer | `Ctrl+X` / `Ctrl+C` / `Ctrl+V` |
 | Clear selected pixels | `Delete` / `Backspace` |
-| Fill with foreground / background | `Ctrl+Shift+Delete` / `Ctrl+Shift+Backspace` |
+| Fill with foreground / background | `Alt+Delete` / `Ctrl+Delete` |
 | Stroke selection (2 px outline) | `Ctrl+Shift+Enter` |
 | Free Transform | `Ctrl+T` |
 | New layer | `Ctrl+Shift+N` |
