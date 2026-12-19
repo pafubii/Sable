@@ -47,6 +47,11 @@ pub enum Icon {
     Close,
     ZoomIn,
     ZoomOut,
+    Play,
+    Pause,
+    StepBack,
+    StepForward,
+    Onion,
 }
 
 fn arc_pts(center: Pos2, rx: f32, ry: f32, a0: f32, a1: f32, n: usize) -> Vec<Pos2> {
@@ -360,6 +365,26 @@ pub fn paint_icon(p: &Painter, rect: Rect, icon: Icon, color: Color32, weight: f
         Icon::Close => {
             line(vec![pt(0.22, 0.22), pt(0.78, 0.78)]);
             line(vec![pt(0.78, 0.22), pt(0.22, 0.78)]);
+        }
+        Icon::Play => {
+            p.add(Shape::convex_polygon(vec![pt(0.3, 0.17), pt(0.85, 0.5), pt(0.3, 0.83)], color, Stroke::NONE));
+        }
+        Icon::Pause => {
+            rrect_fill(0.25, 0.2, 0.42, 0.8, 0.04);
+            rrect_fill(0.58, 0.2, 0.75, 0.8, 0.04);
+        }
+        Icon::StepBack => {
+            rrect_fill(0.18, 0.2, 0.29, 0.8, 0.03);
+            p.add(Shape::convex_polygon(vec![pt(0.84, 0.17), pt(0.84, 0.83), pt(0.38, 0.5)], color, Stroke::NONE));
+        }
+        Icon::StepForward => {
+            rrect_fill(0.71, 0.2, 0.82, 0.8, 0.03);
+            p.add(Shape::convex_polygon(vec![pt(0.16, 0.17), pt(0.62, 0.5), pt(0.16, 0.83)], color, Stroke::NONE));
+        }
+        Icon::Onion => {
+            // two overlapping "cels": the current drawing and its ghost.
+            rrect_stroke(0.1, 0.26, 0.58, 0.86, 0.09, weight);
+            rrect_stroke(0.42, 0.14, 0.9, 0.74, 0.09, weight);
         }
     }
 }

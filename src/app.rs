@@ -9,7 +9,8 @@ use eframe::egui::{self, Color32, ColorImage, Context, Pos2, Rect, TextureHandle
 use image::{Rgba, RgbaImage};
 
 use crate::doc::{
-    extract_region, Edit, History, IRect, SelShape, Selection, BlendMode, DocState, Document, Layer, MAX_DIM, MAX_PIXELS,
+    extract_region, Edit, Frame, History, IRect, SelShape, Selection, BlendMode, DocState, Document, Layer, Snapshot,
+    MAX_DIM, MAX_FPS, MAX_PIXELS,
 };
 use crate::filters::FilterKind;
 use crate::icons::Icon;
@@ -199,11 +200,11 @@ pub enum Dialog {
         keep: bool,
         orig_w: u32,
         orig_h: u32,
-        before: DocState,
+        before: Snapshot,
     },
     Filter {
         kind: FilterKind,
-        before: DocState,
+        before: Snapshot,
         layer_id: u64,
     },
     /// Free Transform: live preview of scale / rotation / offset on one layer.
@@ -213,7 +214,7 @@ pub enum Dialog {
         angle: f32,
         offset_x: f32,
         offset_y: f32,
-        before: DocState,
+        before: Snapshot,
         layer_id: u64,
     },
     /// Canvas Size: grows or shrinks the canvas without scaling the layers.
@@ -221,7 +222,7 @@ pub enum Dialog {
         width: u32,
         height: u32,
         anchor: usize,
-        before: DocState,
+        before: Snapshot,
     },
     /// Stroke (outline) the active selection.
     Stroke {
@@ -243,7 +244,7 @@ pub struct Clipboard {
 pub enum Drag {
     Pan,
     Move {
-        before: DocState,
+        before: Snapshot,
         layer_id: u64,
         base: Arc<RgbaImage>,
         start: (f32, f32),
@@ -340,7 +341,21 @@ pub struct Sable {
     pub drag: Option<Drag>,
     pub middle_panning: bool,
     pub rename: Option<(u64, String)>,
-    pub layer_edit: Option<DocState>,
+    pub layer_edit: Option<Snapshot>,
+
+    // Animation
+    /// Timeline visibility (View menu).
+    pub show_timeline: bool,
+    /// Playing back the frame strip.
+    pub playing: bool,
+    /// Playback clock: context time and frame index when play started.
+    pub play_started: f64,
+    pub play_from: usize,
+    /// Onion skin: faint previous / next frame over the canvas.
+    pub onion: bool,
+    /// Cache key the onion textures were built for.
+    pub onion_built: u64,
+    pub onion_tex: [Option<TextureHandle>; 2],
     pub status: String,
     pub status_until: f64,
     pub now: f64,
@@ -360,6 +375,10 @@ pub struct Sable {
     pub thumbs: HashMap<u64, TextureHandle>,
     pub thumbs_rev: u64,
     pub built_thumbs_rev: u64,
+    /// Timeline thumbnails: one per frame, in frame order, with the content
+    /// signature each texture was built from.
+    pub frame_thumbs: Vec<(u64, TextureHandle)>,
+    pub frame_thumb_sigs: Vec<u64>,
 
     // Canvas text rendering font
     pub font: Option<FontArc>,
@@ -403,6 +422,13 @@ impl Sable {
             middle_panning: false,
             rename: None,
             layer_edit: None,
+            show_timeline: false,
+            playing: false,
+            play_started: 0.0,
+            play_from: 0,
+            onion: false,
+            onion_built: 0,
+            onion_tex: [None, None],
             status: "Welcome to Sable".into(),
             status_until: 6.0,
             now: 0.0,
@@ -420,6 +446,8 @@ impl Sable {
             thumbs: HashMap::new(),
             thumbs_rev: 1,
             built_thumbs_rev: 0,
+            frame_thumbs: Vec::new(),
+            frame_thumb_sigs: Vec::new(),
             font: load_system_font(),
         };
         app.set_status("Welcome to Sable — lightweight, monochrome image editing.");
@@ -435,8 +463,8 @@ impl Sable {
     // History helpers
     // -----------------------------------------------------------------------
 
-    pub(crate) fn commit_snapshot(&mut self, before: DocState, label: &'static str, pixels: bool) {
-        let after = self.doc.state.clone();
+    pub(crate) fn commit_snapshot(&mut self, before: Snapshot, label: &'static str, pixels: bool) {
+        let after = self.doc.snapshot();
         self.history.push(Edit::Snapshot { before, after, label, pixels });
         if pixels {
             self.doc.dirty = true;
@@ -452,7 +480,7 @@ impl Sable {
         if before_data == after_data {
             return;
         }
-        self.history.push(Edit::Pixels { layer: layer_id, rect, before: before_data, after: after_data, label });
+        self.history.push(Edit::Pixels { frame: self.doc.frame_id(), layer: layer_id, rect, before: before_data, after: after_data, label });
         self.doc.dirty = true;
         self.cache_rev += 1;
         self.thumbs_rev += 1;
@@ -464,8 +492,10 @@ impl Sable {
             return;
         };
         let label = edit.label();
+        let frame_before = self.doc.active_frame;
         self.doc.apply_edit(&edit, false);
-        self.after_history_step(&edit);
+        let switched = self.doc.active_frame != frame_before;
+        self.after_history_step(&edit, switched);
         self.history.push_redo(edit);
         self.set_status(format!("Undo: {label}"));
     }
@@ -476,18 +506,23 @@ impl Sable {
             return;
         };
         let label = edit.label();
+        let frame_before = self.doc.active_frame;
         self.doc.apply_edit(&edit, true);
-        self.after_history_step(&edit);
+        let switched = self.doc.active_frame != frame_before;
+        self.after_history_step(&edit, switched);
         self.history.push_undo(edit);
         self.set_status(format!("Redo: {label}"));
     }
 
-    fn after_history_step(&mut self, edit: &Edit) {
+    fn after_history_step(&mut self, edit: &Edit, frame_switched: bool) {
+        self.playing = false;
         self.drag = None;
         self.layer_edit = None;
         self.rename = None;
         if edit.affects_pixels() {
             self.doc.dirty = true;
+        }
+        if edit.affects_pixels() || frame_switched {
             self.cache_rev += 1;
             self.thumbs_rev += 1;
         }
@@ -498,7 +533,7 @@ impl Sable {
     // -----------------------------------------------------------------------
 
     pub fn add_layer(&mut self) {
-        let before = self.doc.state.clone();
+        let before = self.doc.snapshot();
         let id = self.doc.alloc_id();
         let name = format!("Layer {}", self.doc.state.layers.len() + 1);
         let (w, h) = (self.doc.state.width, self.doc.state.height);
@@ -510,7 +545,7 @@ impl Sable {
     }
 
     pub fn duplicate_layer(&mut self) {
-        let before = self.doc.state.clone();
+        let before = self.doc.snapshot();
         let id = self.doc.alloc_id();
         let idx = self.doc.state.active.min(self.doc.state.layers.len() - 1);
         let mut copy = self.doc.state.layers[idx].clone();
@@ -527,7 +562,7 @@ impl Sable {
             self.set_status("An image needs at least one layer");
             return;
         }
-        let before = self.doc.state.clone();
+        let before = self.doc.snapshot();
         let idx = self.doc.state.active.min(self.doc.state.layers.len() - 1);
         self.doc.state.layers.remove(idx);
         self.doc.state.active = idx.min(self.doc.state.layers.len() - 1);
@@ -541,7 +576,7 @@ impl Sable {
             self.set_status("No layer below to merge into");
             return;
         }
-        let before = self.doc.state.clone();
+        let before = self.doc.snapshot();
         let upper = self.doc.state.layers[idx].clone();
         let lower = &self.doc.state.layers[idx - 1];
         let mut merged = (*lower.pixels).clone();
@@ -571,7 +606,7 @@ impl Sable {
         if target < 0 || target >= self.doc.state.layers.len() as i32 {
             return;
         }
-        let before = self.doc.state.clone();
+        let before = self.doc.snapshot();
         self.doc.state.layers.swap(idx as usize, target as usize);
         self.doc.state.active = target as usize;
         self.commit_snapshot(before, "Move Layer Order", true);
@@ -582,7 +617,7 @@ impl Sable {
             self.set_status("Already a single layer");
             return;
         }
-        let before = self.doc.state.clone();
+        let before = self.doc.snapshot();
         let flat = self.doc.state.flatten();
         let id = self.doc.alloc_id();
         self.doc.state.layers = vec![Layer::new(id, "Background", flat)];
@@ -595,7 +630,7 @@ impl Sable {
         if idx >= self.doc.state.layers.len() {
             return;
         }
-        let before = self.doc.state.clone();
+        let before = self.doc.snapshot();
         self.doc.state.layers[idx].visible = !self.doc.state.layers[idx].visible;
         let now_visible = self.doc.state.layers[idx].visible;
         self.commit_snapshot(before, "Toggle Visibility", true);
@@ -607,7 +642,7 @@ impl Sable {
         if self.doc.state.layers[idx].blend == blend {
             return;
         }
-        let before = self.doc.state.clone();
+        let before = self.doc.snapshot();
         self.doc.state.layers[idx].blend = blend;
         self.commit_snapshot(before, "Blend Mode", true);
     }
@@ -615,7 +650,7 @@ impl Sable {
     pub fn finish_layer_edit(&mut self) {
         if let Some(before) = self.layer_edit.take() {
             let idx = self.doc.state.active.min(self.doc.state.layers.len() - 1);
-            if let (Some(b), Some(a)) = (before.layers.get(idx), self.doc.state.layers.get(idx)) {
+            if let (Some(b), Some(a)) = (before.state.layers.get(idx), self.doc.state.layers.get(idx)) {
                 if (b.opacity - a.opacity).abs() > 1e-4 {
                     self.commit_snapshot(before, "Layer Opacity", true);
                 }
@@ -629,7 +664,7 @@ impl Sable {
         if name.is_empty() || self.doc.state.layers[idx].name == name {
             return;
         }
-        let before = self.doc.state.clone();
+        let before = self.doc.snapshot();
         self.doc.state.layers[idx].name = name;
         self.commit_snapshot(before, "Rename Layer", true);
     }
@@ -688,7 +723,7 @@ impl Sable {
         if self.doc.state.selection == new {
             return;
         }
-        let before = self.doc.state.clone();
+        let before = self.doc.snapshot();
         self.doc.state.selection = new;
         self.commit_snapshot(before, label, false);
         self.set_status(label);
@@ -751,7 +786,7 @@ impl Sable {
         if rect.is_empty() {
             return;
         }
-        let before = self.doc.state.clone();
+        let before = self.doc.snapshot();
         let idx = self.doc.state.active;
         let px = Arc::make_mut(&mut self.doc.state.layers[idx].pixels);
         let mut any = false;
@@ -779,7 +814,7 @@ impl Sable {
             self.set_status("Clipboard is empty — copy something first");
             return;
         };
-        let before = self.doc.state.clone();
+        let before = self.doc.snapshot();
         let (w, h) = (self.doc.state.width, self.doc.state.height);
         let mut canvas = RgbaImage::new(w, h);
         for y in 0..clip.pixels.height() {
@@ -808,9 +843,9 @@ impl Sable {
     // -----------------------------------------------------------------------
 
     pub fn apply_instant_filter(&mut self, kind: FilterKind) {
-        let before = self.doc.state.clone();
+        let before = self.doc.snapshot();
         let idx = self.doc.state.active;
-        let sel = before.selection.clone();
+        let sel = before.state.selection.clone();
         let px = Arc::make_mut(&mut self.doc.state.layers[idx].pixels);
         crate::filters::apply_with_selection(&kind, px, sel.as_ref());
         let label = kind.title();
@@ -820,9 +855,9 @@ impl Sable {
 
     pub fn open_filter_dialog(&mut self, kind: FilterKind) {
         self.finish_layer_edit();
-        let before = self.doc.state.clone();
+        let before = self.doc.snapshot();
         let layer_id = self.doc.state.active_layer().id;
-        self.dialog = Some(Dialog::Filter { kind, before: before.clone(), layer_id });
+        self.dialog = Some(Dialog::Filter { kind, before, layer_id });
         self.preview_filter();
     }
 
@@ -830,7 +865,7 @@ impl Sable {
     pub fn preview_filter(&mut self) {
         let Some(Dialog::Filter { kind, before, layer_id }) = &self.dialog else { return };
         let kind = kind.clone();
-        let mut state = before.clone();
+        let mut state = before.state.clone();
         let layer_id = *layer_id;
         let sel = state.selection.clone();
         if let Some(idx) = state.layer_index(layer_id) {
@@ -844,7 +879,7 @@ impl Sable {
 
     pub fn cancel_filter(&mut self) {
         if let Some(Dialog::Filter { before, .. }) = &self.dialog {
-            self.doc.state = before.clone();
+            self.doc.state = before.state.clone();
         }
         self.dialog = None;
         self.cache_rev += 1;
@@ -866,7 +901,7 @@ impl Sable {
 
     pub fn open_transform_dialog(&mut self) {
         self.finish_layer_edit();
-        let before = self.doc.state.clone();
+        let before = self.doc.snapshot();
         let layer_id = self.doc.state.active_layer().id;
         self.dialog = Some(Dialog::Transform {
             scale_x: 100.0,
@@ -891,7 +926,7 @@ impl Sable {
             offset_x: *offset_x,
             offset_y: *offset_y,
         };
-        let mut state = before.clone();
+        let mut state = before.state.clone();
         let layer_id = *layer_id;
         if let Some(idx) = state.layer_index(layer_id) {
             let src = state.layers[idx].pixels.clone();
@@ -905,7 +940,7 @@ impl Sable {
 
     pub fn cancel_transform(&mut self) {
         if let Some(Dialog::Transform { before, .. }) = &self.dialog {
-            self.doc.state = before.clone();
+            self.doc.state = before.state.clone();
         }
         self.dialog = None;
         self.cache_rev += 1;
@@ -918,7 +953,7 @@ impl Sable {
         };
         let params = ops::TransformParams { scale_x, scale_y, angle_deg: angle, offset_x, offset_y };
         if params.is_identity() {
-            self.doc.state = before;
+            self.doc.state = before.state.clone();
             self.cache_rev += 1;
             self.thumbs_rev += 1;
             self.set_status("Transform unchanged");
@@ -931,51 +966,50 @@ impl Sable {
     pub fn open_canvas_dialog(&mut self) {
         self.finish_layer_edit();
         let (w, h) = (self.doc.state.width, self.doc.state.height);
-        self.dialog = Some(Dialog::Canvas { width: w, height: h, anchor: 4, before: self.doc.state.clone() });
+        self.dialog = Some(Dialog::Canvas { width: w, height: h, anchor: 4, before: self.doc.snapshot() });
     }
 
+    /// Canvas Size applies to every frame, so the whole animation keeps one size.
     pub fn apply_canvas_size(&mut self) {
         let Some(Dialog::Canvas { width, height, anchor, before }) = self.dialog.take() else { return };
         let (nw, nh) = (width.clamp(1, MAX_DIM), height.clamp(1, MAX_DIM));
         if (nw as u64) * (nh as u64) > MAX_PIXELS {
             self.set_status("That canvas would exceed the 30 megapixel limit");
-            self.doc.state = before;
+            self.doc.restore(&before);
             self.cache_rev += 1;
             return;
         }
-        let (ow, oh) = (before.width as i64, before.height as i64);
-        let ax = (anchor % 3) as i64;
-        let ay = (anchor / 3) as i64;
-        let off_x = match ax {
-            0 => 0,
-            1 => (nw as i64 - ow) / 2,
-            _ => nw as i64 - ow,
-        };
-        let off_y = match ay {
-            0 => 0,
-            1 => (nh as i64 - oh) / 2,
-            _ => nh as i64 - oh,
-        };
-        let mut state = before.clone();
-        for layer in &mut state.layers {
-            let mut canvas = RgbaImage::new(nw, nh);
-            image::imageops::overlay(&mut canvas, &*layer.pixels, off_x, off_y);
-            layer.pixels = Arc::new(canvas);
-        }
-        state.width = nw;
-        state.height = nh;
-        state.selection = None;
-        self.doc.state = state;
+        self.doc.map_all_frames(|st| {
+            let (fw, fh) = (st.width as i64, st.height as i64);
+            let off_x = match anchor % 3 {
+                0 => 0,
+                1 => (nw as i64 - fw) / 2,
+                _ => nw as i64 - fw,
+            };
+            let off_y = match anchor / 3 {
+                0 => 0,
+                1 => (nh as i64 - fh) / 2,
+                _ => nh as i64 - fh,
+            };
+            for layer in &mut st.layers {
+                let mut canvas = RgbaImage::new(nw, nh);
+                image::imageops::overlay(&mut canvas, &*layer.pixels, off_x, off_y);
+                layer.pixels = Arc::new(canvas);
+            }
+            st.width = nw;
+            st.height = nh;
+            st.selection = None;
+        });
         self.commit_snapshot(before, "Canvas Size", true);
         self.fit_mode = true;
         self.pan = Vec2::ZERO;
-        self.set_status(format!("Canvas resized to {nw} × {nh}"));
+        self.set_status(format!("Canvas resized to {nw} × {nh} on every frame"));
     }
 
     /// Fill the current selection (or the whole layer when nothing is selected).
     pub fn fill_selected(&mut self, color: [u8; 3], label: &'static str) {
-        let before = self.doc.state.clone();
-        let sel = before.selection.clone();
+        let before = self.doc.snapshot();
+        let sel = before.state.selection.clone();
         let idx = self.doc.state.active;
         let px = Arc::make_mut(&mut self.doc.state.layers[idx].pixels);
         match &sel {
@@ -1018,8 +1052,8 @@ impl Sable {
             self.set_status("Make a selection first, then press Ctrl+Shift+Enter to outline it");
             return;
         }
-        let before = self.doc.state.clone();
-        let Some(sel) = before.selection.clone() else { return };
+        let before = self.doc.snapshot();
+        let Some(sel) = before.state.selection.clone() else { return };
         let color = self.fg;
         let idx = self.doc.state.active;
         let px = Arc::make_mut(&mut self.doc.state.layers[idx].pixels);
@@ -1034,8 +1068,8 @@ impl Sable {
 
     pub fn apply_stroke(&mut self) {
         let Some(Dialog::Stroke { width, opacity, use_bg }) = self.dialog.take() else { return };
-        let before = self.doc.state.clone();
-        let Some(sel) = before.selection.clone() else {
+        let before = self.doc.snapshot();
+        let Some(sel) = before.state.selection.clone() else {
             self.set_status("Make a selection first, then stroke it");
             return;
         };
@@ -1057,7 +1091,7 @@ impl Sable {
             self.set_status("Need at least two visible layers to merge");
             return;
         }
-        let before = self.doc.state.clone();
+        let before = self.doc.snapshot();
         let composite = self.doc.state.flatten();
         let mut layers: Vec<Layer> = self.doc.state.layers.iter().filter(|l| !l.visible).cloned().collect();
         let id = self.doc.alloc_id();
@@ -1068,18 +1102,21 @@ impl Sable {
         self.set_status("Visible layers merged");
     }
 
+    /// Flip every frame of the animation.
     pub fn flip_canvas(&mut self, horizontal: bool) {
-        let before = self.doc.state.clone();
-        for layer in &mut self.doc.state.layers {
-            let px = Arc::make_mut(&mut layer.pixels);
-            *px = if horizontal { ops::flip_horizontal(px) } else { ops::flip_vertical(px) };
-        }
+        let before = self.doc.snapshot();
+        self.doc.map_all_frames(|st| {
+            for layer in &mut st.layers {
+                let px = Arc::make_mut(&mut layer.pixels);
+                *px = if horizontal { ops::flip_horizontal(px) } else { ops::flip_vertical(px) };
+            }
+        });
         self.commit_snapshot(before, if horizontal { "Flip Canvas Horizontal" } else { "Flip Canvas Vertical" }, true);
-        self.set_status("Canvas flipped");
+        self.set_status("Canvas flipped on every frame");
     }
 
     pub fn flip_layer(&mut self, horizontal: bool) {
-        let before = self.doc.state.clone();
+        let before = self.doc.snapshot();
         let idx = self.doc.state.active;
         let px = Arc::make_mut(&mut self.doc.state.layers[idx].pixels);
         *px = if horizontal { ops::flip_horizontal(px) } else { ops::flip_vertical(px) };
@@ -1087,19 +1124,20 @@ impl Sable {
         self.set_status("Layer flipped");
     }
 
+    /// Rotate every frame of the animation by 90°.
     pub fn rotate_canvas(&mut self, clockwise: bool) {
-        let before = self.doc.state.clone();
-        for layer in &mut self.doc.state.layers {
-            let px = Arc::make_mut(&mut layer.pixels);
-            *px = if clockwise { ops::rotate_cw(px) } else { ops::rotate_ccw(px) };
-        }
-        let (w, h) = (self.doc.state.width, self.doc.state.height);
-        self.doc.state.width = h;
-        self.doc.state.height = w;
-        self.doc.state.selection = None;
+        let before = self.doc.snapshot();
+        self.doc.map_all_frames(|st| {
+            for layer in &mut st.layers {
+                let px = Arc::make_mut(&mut layer.pixels);
+                *px = if clockwise { ops::rotate_cw(px) } else { ops::rotate_ccw(px) };
+            }
+            std::mem::swap(&mut st.width, &mut st.height);
+            st.selection = None;
+        });
         self.commit_snapshot(before, if clockwise { "Rotate 90° Clockwise" } else { "Rotate 90° Counter-clockwise" }, true);
         self.fit_mode = true;
-        self.set_status("Canvas rotated 90°");
+        self.set_status("Canvas rotated 90° on every frame");
     }
 
     pub fn crop_to_selection(&mut self) {
@@ -1117,18 +1155,25 @@ impl Sable {
             self.set_status("The selection already covers the whole canvas");
             return;
         }
-        let before = self.doc.state.clone();
-        for layer in &mut self.doc.state.layers {
-            let cropped = image::imageops::crop_imm(&*layer.pixels, rect.x0, rect.y0, rect.width(), rect.height()).to_image();
-            layer.pixels = Arc::new(cropped);
-        }
-        self.doc.state.width = rect.width();
-        self.doc.state.height = rect.height();
-        self.doc.state.selection = None;
+        let before = self.doc.snapshot();
+        self.doc.map_all_frames(|st| {
+            let (fw, fh) = (st.width, st.height);
+            let x0 = rect.x0.min(fw.saturating_sub(1));
+            let y0 = rect.y0.min(fh.saturating_sub(1));
+            let cw = rect.width().min(fw - x0).max(1);
+            let ch = rect.height().min(fh - y0).max(1);
+            for layer in &mut st.layers {
+                let cropped = image::imageops::crop_imm(&*layer.pixels, x0, y0, cw, ch).to_image();
+                layer.pixels = Arc::new(cropped);
+            }
+            st.width = cw;
+            st.height = ch;
+            st.selection = None;
+        });
         self.commit_snapshot(before, "Crop", true);
         self.fit_mode = true;
         self.pan = Vec2::ZERO;
-        self.set_status(format!("Cropped to {} × {}", rect.width(), rect.height()));
+        self.set_status(format!("Cropped every frame to {} × {}", rect.width(), rect.height()));
     }
 
     pub fn open_resize_dialog(&mut self) {
@@ -1140,30 +1185,202 @@ impl Sable {
             keep: true,
             orig_w: w,
             orig_h: h,
-            before: self.doc.state.clone(),
+            before: self.doc.snapshot(),
         });
     }
 
+    /// Image Size scales every frame of the animation to the new dimensions.
     pub fn apply_resize(&mut self) {
         let Some(Dialog::Resize { width, height, before, .. }) = self.dialog.take() else { return };
         let (nw, nh) = (width.clamp(1, MAX_DIM), height.clamp(1, MAX_DIM));
-        if nw == before.width && nh == before.height {
+        if nw == before.state.width && nh == before.state.height {
             self.set_status("Image size unchanged");
             return;
         }
-        let mut state = before.clone();
-        for layer in &mut state.layers {
-            let resized = image::imageops::resize(&*layer.pixels, nw, nh, image::imageops::FilterType::Lanczos3);
-            layer.pixels = Arc::new(resized);
-        }
-        state.width = nw;
-        state.height = nh;
-        state.selection = None;
-        self.doc.state = state;
+        self.doc.map_all_frames(|st| {
+            for layer in &mut st.layers {
+                let resized = image::imageops::resize(&*layer.pixels, nw, nh, image::imageops::FilterType::Lanczos3);
+                layer.pixels = Arc::new(resized);
+            }
+            st.width = nw;
+            st.height = nh;
+            st.selection = None;
+        });
         self.commit_snapshot(before, "Image Size", true);
         self.fit_mode = true;
         self.pan = Vec2::ZERO;
-        self.set_status(format!("Image resized to {nw} × {nh}"));
+        self.set_status(format!("Image resized to {nw} × {nh} on every frame"));
+    }
+
+    // -----------------------------------------------------------------------
+    // Animation: frames and playback
+    // -----------------------------------------------------------------------
+
+    /// Show or hide the animation timeline along the bottom of the window.
+    /// Hiding it stops playback and hands the space back to the canvas.
+    pub fn toggle_timeline(&mut self) {
+        self.show_timeline = !self.show_timeline;
+        if self.show_timeline {
+            self.set_status("Timeline shown — click the × on it to hide it again");
+        } else {
+            self.stop_playback();
+            self.onion_tex = [None, None];
+            self.onion_built = 0;
+            self.set_status("Timeline hidden — View → Show Timeline or the Frames chip brings it back");
+        }
+    }
+
+    /// Jump to a frame picked in the timeline (stops playback).
+    pub fn select_frame(&mut self, idx: usize) {
+        self.stop_playback();
+        if self.doc.switch_frame(idx) {
+            self.on_frame_changed();
+        }
+    }
+
+    /// Step to the previous / next frame, wrapping around at the ends.
+    pub fn step_frame(&mut self, delta: i32) {
+        let n = self.doc.frames.len();
+        if n <= 1 {
+            self.set_status("This document has one frame — add a frame in the timeline first");
+            return;
+        }
+        self.stop_playback();
+        let next = (self.doc.active_frame as i32 + delta).rem_euclid(n as i32) as usize;
+        if self.doc.switch_frame(next) {
+            self.on_frame_changed();
+        }
+        self.set_status(format!("Frame {} of {n}", next + 1));
+    }
+
+    /// Reset caches and transient state after the active frame changed.
+    fn on_frame_changed(&mut self) {
+        self.drag = None;
+        self.layer_edit = None;
+        self.rename = None;
+        self.cache_rev += 1;
+        self.thumbs_rev += 1;
+    }
+
+    /// Insert a new frame after the current one. `duplicate` copies the current
+    /// frame (the copy gets fresh layer ids); otherwise the new frame is a blank
+    /// transparent cel.
+    pub fn add_frame(&mut self, duplicate: bool) {
+        self.finish_layer_edit();
+        self.stop_playback();
+        self.show_timeline = true;
+        let before = self.doc.snapshot();
+        let (w, h) = (self.doc.state.width, self.doc.state.height);
+        let state = if duplicate {
+            let mut copy = self.doc.state.clone();
+            copy.selection = None;
+            for layer in &mut copy.layers {
+                layer.id = self.doc.alloc_id();
+            }
+            copy
+        } else {
+            let id = self.doc.alloc_id();
+            let name = format!("Layer {}", self.doc.frames.len() + 1);
+            let pixels = RgbaImage::new(w, h);
+            DocState { width: w, height: h, layers: vec![Layer::new(id, name, pixels)], active: 0, selection: None }
+        };
+        let fid = self.doc.alloc_id();
+        let insert_at = (self.doc.active_frame + 1).min(self.doc.frames.len());
+        self.doc.frames.insert(insert_at, Frame { id: fid, state });
+        self.doc.switch_frame(insert_at);
+        let label = if duplicate { "Duplicate Frame" } else { "New Frame" };
+        self.commit_snapshot(before, label, true);
+        let n = self.doc.frames.len();
+        self.set_status(format!("{label} — frame {} of {n}", insert_at + 1));
+    }
+
+    pub fn duplicate_frame(&mut self) {
+        self.add_frame(true);
+    }
+
+    pub fn delete_frame(&mut self) {
+        if self.doc.frames.len() <= 1 {
+            self.set_status("An animation needs at least one frame");
+            return;
+        }
+        self.finish_layer_edit();
+        self.stop_playback();
+        let before = self.doc.snapshot();
+        let idx = self.doc.active_frame.min(self.doc.frames.len() - 1);
+        self.doc.frames.remove(idx);
+        let next = idx.min(self.doc.frames.len() - 1);
+        self.doc.active_frame = next;
+        self.doc.state = self.doc.frames[next].state.clone();
+        self.commit_snapshot(before, "Delete Frame", true);
+        let n = self.doc.frames.len();
+        self.set_status(format!("Frame deleted — {n} frame{} left", if n == 1 { "" } else { "s" }));
+    }
+
+    pub fn set_fps(&mut self, fps: u32) {
+        let fps = fps.clamp(1, MAX_FPS);
+        if self.doc.fps == fps {
+            return;
+        }
+        self.doc.fps = fps;
+        self.doc.dirty = true;
+        if self.playing {
+            // Keep the current frame on screen for a full interval at the new speed.
+            self.play_started = self.now;
+            self.play_from = self.doc.active_frame;
+        }
+    }
+
+    pub fn toggle_playback(&mut self) {
+        if self.playing {
+            self.stop_playback();
+            self.set_status("Playback paused");
+            return;
+        }
+        let n = self.doc.frames.len();
+        if n <= 1 {
+            self.set_status("Add another frame to play an animation");
+            return;
+        }
+        self.finish_layer_edit();
+        self.playing = true;
+        self.play_started = self.now;
+        self.play_from = self.doc.active_frame;
+        self.set_status(format!("Playing {n} frames at {} fps — click Pause or press Esc to stop", self.doc.fps));
+    }
+
+    pub fn stop_playback(&mut self) {
+        self.playing = false;
+    }
+
+    /// Advance playback to the frame that matches the clock (called every update).
+    pub fn tick_playback(&mut self, ctx: &Context) {
+        if !self.playing {
+            return;
+        }
+        let n = self.doc.frames.len();
+        if n <= 1 {
+            self.playing = false;
+            return;
+        }
+        let fps = self.doc.fps.clamp(1, MAX_FPS) as f64;
+        let elapsed = (self.now - self.play_started).max(0.0);
+        let steps = (elapsed * fps).floor() as usize;
+        let target = (self.play_from + steps) % n;
+        if target != self.doc.active_frame && self.doc.switch_frame(target) {
+            self.on_frame_changed();
+        }
+        let next_step = (steps as f64 + 1.0) / fps;
+        let wait = (next_step - elapsed).max(0.001);
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
+    }
+
+    pub fn toggle_onion(&mut self) {
+        self.onion = !self.onion;
+        self.set_status(if self.onion {
+            "Onion skin on — the previous and next frames show faintly over the canvas"
+        } else {
+            "Onion skin off"
+        });
     }
 
     // -----------------------------------------------------------------------
@@ -1171,6 +1388,10 @@ impl Sable {
     // -----------------------------------------------------------------------
 
     pub fn replace_doc(&mut self, doc: Document) {
+        // Plain pictures stay a pure canvas; a multi-frame project opens with its timeline out.
+        if doc.frames.len() > 1 {
+            self.show_timeline = true;
+        }
         self.doc = doc;
         self.history = History::new();
         self.drag = None;
@@ -1178,6 +1399,13 @@ impl Sable {
         self.rename = None;
         self.layer_edit = None;
         self.color_slot = None;
+        self.playing = false;
+        self.play_started = 0.0;
+        self.play_from = 0;
+        self.onion_tex = [None, None];
+        self.onion_built = 0;
+        self.frame_thumbs.clear();
+        self.frame_thumb_sigs.clear();
         self.fit_mode = true;
         self.pan = Vec2::ZERO;
         self.zoom = 1.0;
@@ -1270,18 +1498,30 @@ impl Sable {
         let Some(path) = self.doc.path.clone() else {
             return self.save_project_as();
         };
+        self.finish_layer_edit();
         match project::save_project(&self.doc, &path) {
             Ok(()) => {
                 self.doc.dirty = false;
                 let name = path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
                 let label = project::format_label(&path).unwrap_or("project");
-                self.set_status(format!("Saved {label} {name}"));
+                let note = self.partial_format_note(&path);
+                self.set_status(format!("Saved {label} {name}{note}"));
                 true
             }
             Err(e) => {
                 self.set_status(format!("Save failed — {e}"));
                 false
             }
+        }
+    }
+
+    /// PSD and XCF hold a single canvas, so only the current frame is written there.
+    fn partial_format_note(&self, path: &std::path::Path) -> String {
+        let ext = path.extension().and_then(|e| e.to_str()).map(|s| s.to_ascii_lowercase()).unwrap_or_default();
+        if ext != "sbl" && self.doc.frames.len() > 1 {
+            " (only the current frame — use .sbl to keep the animation)".to_string()
+        } else {
+            String::new()
         }
     }
 
@@ -1303,6 +1543,7 @@ impl Sable {
         if !matches!(picked_ext.as_str(), "sbl" | "psd" | "xcf") {
             path.set_extension("sbl");
         }
+        self.finish_layer_edit();
         match project::save_project(&self.doc, &path) {
             Ok(()) => {
                 self.doc.path = Some(path.clone());
@@ -1310,7 +1551,8 @@ impl Sable {
                 self.doc.dirty = false;
                 let name = self.doc.title.clone();
                 let label = project::format_label(&path).unwrap_or("project");
-                self.set_status(format!("Saved {label} {name}"));
+                let note = self.partial_format_note(&path);
+                self.set_status(format!("Saved {label} {name}{note}"));
                 true
             }
             Err(e) => {
@@ -1341,6 +1583,42 @@ impl Sable {
                 self.set_status(format!("Exported {name}"));
             }
             Err(e) => self.set_status(format!("Export failed — {e}")),
+        }
+    }
+
+    /// Export every frame as one animated GIF at the timeline's frame rate.
+    pub fn export_gif_dialog(&mut self) {
+        let n = self.doc.frames.len();
+        let picked = rfd::FileDialog::new()
+            .set_title("Export Animated GIF")
+            .add_filter("Animated GIF", &["gif"])
+            .set_file_name(format!("{}.gif", self.project_stem()))
+            .save_file();
+        let Some(mut path) = picked else { return };
+        if path.extension().and_then(|e| e.to_str()).map(|s| s.to_ascii_lowercase()).as_deref() != Some("gif") {
+            path.set_extension("gif");
+        }
+        self.finish_layer_edit();
+        match project::export_gif(&self.doc, &path) {
+            Ok(()) => {
+                let name = path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+                self.set_status(format!("Exported {name} — {n} frame{} at {} fps", if n == 1 { "" } else { "s" }, self.doc.fps));
+            }
+            Err(e) => self.set_status(format!("GIF export failed — {e}")),
+        }
+    }
+
+    /// Write every frame as `name_0001.png`, `name_0002.png`, … into a folder.
+    pub fn export_sequence_dialog(&mut self) {
+        let Some(dir) = rfd::FileDialog::new().set_title("Choose a Folder for the PNG Sequence").pick_folder() else { return };
+        self.finish_layer_edit();
+        match project::export_png_sequence(&self.doc, &dir) {
+            Ok(count) => self.set_status(format!(
+                "Exported {count} PNG frame{} to {}",
+                if count == 1 { "" } else { "s" },
+                dir.display()
+            )),
+            Err(e) => self.set_status(format!("PNG sequence export failed — {e}")),
         }
     }
 
@@ -1490,6 +1768,86 @@ impl Sable {
         self.built_thumbs_rev = self.thumbs_rev;
     }
 
+    /// Upload faint composites of the previous / next frame for onion skinning.
+    pub fn ensure_onion(&mut self, ctx: &Context) {
+        if !self.onion || self.playing {
+            return;
+        }
+        let key = self.cache_rev.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (self.doc.active_frame as u64);
+        if self.onion_built == key {
+            return;
+        }
+        self.onion_built = key;
+        let (w, h) = (self.doc.state.width as usize, self.doc.state.height as usize);
+        let active = self.doc.active_frame;
+        let n = self.doc.frames.len();
+        for slot in 0..2 {
+            let idx = if slot == 0 { active.checked_sub(1) } else { Some(active + 1) };
+            let Some(idx) = idx.filter(|i| *i < n) else {
+                self.onion_tex[slot] = None;
+                continue;
+            };
+            let flat = self.doc.frame_image(idx);
+            if flat.width() as usize != w || flat.height() as usize != h {
+                self.onion_tex[slot] = None;
+                continue;
+            }
+            let img = ColorImage::from_rgba_unmultiplied([w, h], flat.as_raw());
+            match &mut self.onion_tex[slot] {
+                Some(t) => t.set(img, TextureOptions::LINEAR),
+                None => {
+                    let name = if slot == 0 { "sable-onion-prev" } else { "sable-onion-next" };
+                    self.onion_tex[slot] = Some(ctx.load_texture(name, img, TextureOptions::LINEAR));
+                }
+            }
+        }
+    }
+
+    /// Keep one small composite thumbnail per timeline frame. A frame's
+    /// thumbnail is rebuilt only when its content signature changed.
+    pub fn ensure_frame_thumbs(&mut self, ctx: &Context) {
+        let n = self.doc.frames.len();
+        // Slots are reused by index; a slot is redrawn when its frame id or
+        // content signature differs from what the texture currently shows.
+        self.frame_thumbs.truncate(n);
+        self.frame_thumb_sigs.truncate(n);
+        while self.frame_thumbs.len() < n {
+            let i = self.frame_thumbs.len();
+            let id = self.doc.frames[i].id;
+            let tex = ctx.load_texture(format!("sable-frame-{id}-{i}"), ColorImage::new([1, 1], Color32::TRANSPARENT), TextureOptions::LINEAR);
+            self.frame_thumbs.push((id, tex));
+            self.frame_thumb_sigs.push(0);
+        }
+        let (tw, th) = (100usize, 64usize);
+        for i in 0..n {
+            let sig = state_signature(self.doc.frame_state(i));
+            let same_frame = self.frame_thumbs[i].0 == self.doc.frames[i].id;
+            if same_frame && self.frame_thumb_sigs[i] == sig {
+                continue;
+            }
+            let flat = self.doc.frame_image(i);
+            let (w, h) = flat.dimensions();
+            let mut img = ColorImage::new([tw, th], Color32::TRANSPARENT);
+            if w > 0 && h > 0 {
+                let scale = (tw as f32 / w as f32).min(th as f32 / h as f32);
+                let rw = ((w as f32 * scale).round() as usize).clamp(1, tw);
+                let rh = ((h as f32 * scale).round() as usize).clamp(1, th);
+                let small = image::imageops::resize(&flat, rw as u32, rh as u32, image::imageops::FilterType::Triangle);
+                let ox = (tw - rw) / 2;
+                let oy = (th - rh) / 2;
+                for y in 0..rh {
+                    for x in 0..rw {
+                        let p = small.get_pixel(x as u32, y as u32).0;
+                        img.pixels[(oy + y) * tw + ox + x] = Color32::from_rgba_unmultiplied(p[0], p[1], p[2], p[3]);
+                    }
+                }
+            }
+            self.frame_thumbs[i].1.set(img, TextureOptions::LINEAR);
+            self.frame_thumbs[i].0 = self.doc.frames[i].id;
+            self.frame_thumb_sigs[i] = sig;
+        }
+    }
+
     // -----------------------------------------------------------------------
     // Canvas interaction
     // -----------------------------------------------------------------------
@@ -1575,6 +1933,8 @@ impl Sable {
     }
 
     fn begin_primary(&mut self, pointer: Pos2, alt_down: bool, shift_down: bool) {
+        // Editing always happens on a paused frame.
+        self.stop_playback();
         let raw = self.screen_to_doc_unclamped(pointer);
         let (w, h) = (self.doc.state.width, self.doc.state.height);
         let inside = raw.0 >= 0.0 && raw.1 >= 0.0 && raw.0 < w as f32 && raw.1 < h as f32;
@@ -1586,7 +1946,7 @@ impl Sable {
 
         match self.tool {
             Tool::Move => {
-                let before = self.doc.state.clone();
+                let before = self.doc.snapshot();
                 let base = self.doc.state.layers[idx].pixels.clone();
                 self.drag = Some(Drag::Move { before, layer_id, base, start: raw, accum: (0, 0) });
             }
@@ -1681,7 +2041,7 @@ impl Sable {
                 if !inside {
                     return;
                 }
-                let before = self.doc.state.clone();
+                let before = self.doc.snapshot();
                 let sel = self.doc.state.selection.clone();
                 let color = self.fg;
                 let tol = self.tolerance;
@@ -1757,7 +2117,7 @@ impl Sable {
             self.set_status("Text did not produce any visible pixels there");
             return;
         };
-        let before = self.doc.state.clone();
+        let before = self.doc.snapshot();
         let id = self.doc.alloc_id();
         let flat: String = text.replace('\n', " ");
         let mut short: String = flat.chars().take(16).collect();
@@ -1939,11 +2299,11 @@ impl Sable {
                     return;
                 }
                 let idx = self.doc.state.active;
-                let before = self.doc.state.clone();
+                let before = self.doc.snapshot();
                 let fg = self.fg;
                 let bg = self.bg;
                 let opacity = self.brush_opacity;
-                let sel = before.selection.clone();
+                let sel = before.state.selection.clone();
                 let layer = &mut self.doc.state.layers[idx];
                 let px = Arc::make_mut(&mut layer.pixels);
                 if ops::gradient(px, sel.as_ref(), start, current, fg, bg, opacity).is_some() {
@@ -1956,10 +2316,10 @@ impl Sable {
                     return;
                 }
                 let idx = self.doc.state.active;
-                let before = self.doc.state.clone();
+                let before = self.doc.snapshot();
                 let color = self.fg;
                 let opacity = self.brush_opacity;
-                let sel = before.selection.clone();
+                let sel = before.state.selection.clone();
                 let fill = self.shape_fill;
                 let width = self.shape_width.max(1.0);
                 let layer = &mut self.doc.state.layers[idx];
@@ -1978,8 +2338,8 @@ impl Sable {
     }
 
     fn commit_new_selection(&mut self, new: Option<Selection>, label: &'static str) {
-        let before = self.doc.state.clone();
-        if before.selection != new {
+        let before = self.doc.snapshot();
+        if before.state.selection != new {
             let msg = match &new {
                 Some(s) => format!(
                     "Selected {} px — filters, brush, bucket, Move and Stroke respect the selection",
@@ -1992,6 +2352,22 @@ impl Sable {
             self.set_status(msg);
         }
     }
+}
+
+/// Cheap content fingerprint of a frame state: pixel buffers are shared copy-on-write,
+/// so an untouched layer keeps its pointer while an edited (or undone) one changes it.
+fn state_signature(st: &DocState) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325 ^ ((st.width as u64) << 32) ^ (st.height as u64);
+    for l in &st.layers {
+        let ptr = Arc::as_ptr(&l.pixels) as usize as u64;
+        h = (h ^ ptr).wrapping_mul(0x100_0000_01b3);
+        let bits = (l.opacity.to_bits() as u64).rotate_left(17)
+            ^ ((l.visible as u64) << 40)
+            ^ ((l.blend.index() as u64) << 48)
+            ^ (l.id << 8);
+        h = (h ^ bits).wrapping_mul(0x100_0000_01b3);
+    }
+    h ^ (st.layers.len() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
 }
 
 /// Combine a freshly drawn selection with the existing one: `mode` 0 replaces,

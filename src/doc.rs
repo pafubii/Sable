@@ -9,6 +9,12 @@ use image::{Rgba, RgbaImage};
 pub const MAX_DIM: u32 = 8192;
 pub const MAX_PIXELS: u64 = 30_000_000;
 pub const HISTORY_LIMIT: usize = 60;
+/// Default animation playback speed (frames per second).
+pub const DEFAULT_FPS: u32 = 12;
+/// Highest playback speed the timeline allows.
+pub const MAX_FPS: u32 = 60;
+/// Frame ids restored from disk start here, clear of the layer id counter.
+pub const FRAME_ID_BASE: u64 = 1 << 62;
 
 // ---------------------------------------------------------------------------
 // Blend modes
@@ -763,13 +769,34 @@ impl DocState {
 }
 
 // ---------------------------------------------------------------------------
+// Animation frames
+// ---------------------------------------------------------------------------
+
+/// One animation frame: a complete document state with its own layers.
+#[derive(Clone)]
+pub struct Frame {
+    pub id: u64,
+    pub state: DocState,
+}
+
+/// A complete undo point: the live state plus the whole frame strip.
+#[derive(Clone)]
+pub struct Snapshot {
+    pub state: DocState,
+    pub frames: Vec<Frame>,
+    pub active_frame: usize,
+}
+
+// ---------------------------------------------------------------------------
 // History
 // ---------------------------------------------------------------------------
 
 #[derive(Clone)]
 pub enum Edit {
-    /// A rectangular change inside one layer (used for brush strokes and shapes).
+    /// A rectangular change inside one layer of one frame (brush strokes and shapes).
     Pixels {
+        /// Id of the frame the change belongs to.
+        frame: u64,
         layer: u64,
         rect: IRect,
         before: Vec<u8>,
@@ -778,8 +805,8 @@ pub enum Edit {
     },
     /// A complete document-state change (cheap thanks to shared pixel buffers).
     Snapshot {
-        before: DocState,
-        after: DocState,
+        before: Snapshot,
+        after: Snapshot,
         label: &'static str,
         pixels: bool,
     },
@@ -807,19 +834,30 @@ impl Edit {
                 // Only count the layer buffers that this edit keeps alive.
                 let mut n = 0usize;
                 if *pixels {
-                    for (b, a) in before.layers.iter().zip(after.layers.iter()) {
-                        if !Arc::ptr_eq(&b.pixels, &a.pixels) {
-                            n += b.pixels.as_raw().len() + a.pixels.as_raw().len();
-                        }
+                    n += changed_layer_bytes(&before.state.layers, &after.state.layers);
+                    for (b, a) in before.frames.iter().zip(after.frames.iter()) {
+                        n += changed_layer_bytes(&b.state.layers, &a.state.layers);
                     }
-                    let extra = before.layers.len().saturating_sub(after.layers.len())
-                        + after.layers.len().saturating_sub(before.layers.len());
-                    n += extra * 1_000_000;
+                    let extra_frames = before.frames.len().saturating_sub(after.frames.len())
+                        + after.frames.len().saturating_sub(before.frames.len());
+                    n += extra_frames * 2_000_000;
                 }
                 n
             }
         }
     }
+}
+
+/// Rough size of the layer buffers that differ between two layer lists.
+fn changed_layer_bytes(before: &[Layer], after: &[Layer]) -> usize {
+    let mut n = 0usize;
+    for (b, a) in before.iter().zip(after.iter()) {
+        if !Arc::ptr_eq(&b.pixels, &a.pixels) {
+            n += b.pixels.as_raw().len() + a.pixels.as_raw().len();
+        }
+    }
+    let extra = before.len().saturating_sub(after.len()) + after.len().saturating_sub(before.len());
+    n + extra * 1_000_000
 }
 
 pub struct History {
@@ -912,11 +950,32 @@ pub struct Document {
     pub path: Option<std::path::PathBuf>,
     pub dirty: bool,
     pub next_id: u64,
+    /// Animation frames. The active frame is live in `state`; its entry in this
+    /// strip is refreshed whenever the live frame is left or a snapshot is taken.
+    pub frames: Vec<Frame>,
+    pub active_frame: usize,
+    /// Playback speed in frames per second.
+    pub fps: u32,
 }
 
 impl Document {
     fn base_state(width: u32, height: u32, layers: Vec<Layer>, active: usize) -> DocState {
         DocState { width, height, layers, active, selection: None }
+    }
+
+    /// Build a single-frame document around an existing state.
+    pub fn with_state(state: DocState) -> Self {
+        let frame = Frame { id: 1, state: state.clone() };
+        Self {
+            state,
+            title: "Untitled".into(),
+            path: None,
+            dirty: false,
+            next_id: 2,
+            frames: vec![frame],
+            active_frame: 0,
+            fps: DEFAULT_FPS,
+        }
     }
 
     pub fn blank(width: u32, height: u32, transparent: bool) -> Self {
@@ -926,25 +985,15 @@ impl Document {
             RgbaImage::from_pixel(width, height, Rgba([255, 255, 255, 255]))
         };
         let layer = Layer::new(1, "Background", pixels);
-        Self {
-            state: Self::base_state(width, height, vec![layer], 0),
-            title: "Untitled".into(),
-            path: None,
-            dirty: false,
-            next_id: 2,
-        }
+        Self::with_state(Self::base_state(width, height, vec![layer], 0))
     }
 
     pub fn from_image(img: RgbaImage, title: impl Into<String>) -> Self {
         let (w, h) = img.dimensions();
         let layer = Layer::new(1, "Background", img);
-        Self {
-            state: Self::base_state(w, h, vec![layer], 0),
-            title: title.into(),
-            path: None,
-            dirty: false,
-            next_id: 2,
-        }
+        let mut doc = Self::with_state(Self::base_state(w, h, vec![layer], 0));
+        doc.title = title.into();
+        doc
     }
 
     pub fn alloc_id(&mut self) -> u64 {
@@ -961,10 +1010,95 @@ impl Document {
         self.state.active_layer_mut()
     }
 
+    // ----- animation frames -------------------------------------------------
+
+    /// Id of the frame that is currently being edited.
+    pub fn frame_id(&self) -> u64 {
+        self.frames.get(self.active_frame).map(|f| f.id).unwrap_or(0)
+    }
+
+    /// Complete undo point; the live state is synced into the frame strip first.
+    pub fn snapshot(&self) -> Snapshot {
+        let mut frames = self.frames.clone();
+        if let Some(slot) = frames.get_mut(self.active_frame) {
+            slot.state = self.state.clone();
+        }
+        Snapshot { state: self.state.clone(), frames, active_frame: self.active_frame }
+    }
+
+    /// Restore a snapshot (undo / redo).
+    pub fn restore(&mut self, snap: &Snapshot) {
+        self.state = snap.state.clone();
+        self.frames = snap.frames.clone();
+        self.active_frame = snap.active_frame.min(self.frames.len().saturating_sub(1));
+    }
+
+    /// Store the live state back into the active frame's slot.
+    pub fn sync_active_frame(&mut self) {
+        if let Some(slot) = self.frames.get_mut(self.active_frame) {
+            slot.state = self.state.clone();
+        }
+    }
+
+    /// Make frame `idx` the one being edited. Returns false when it already is
+    /// (or the index is out of range).
+    pub fn switch_frame(&mut self, idx: usize) -> bool {
+        if idx >= self.frames.len() || idx == self.active_frame {
+            return false;
+        }
+        self.sync_active_frame();
+        self.active_frame = idx;
+        self.state = self.frames[idx].state.clone();
+        true
+    }
+
+    /// Switch to the frame with the given id (used by undo / redo).
+    fn switch_to_frame_id(&mut self, id: u64) -> bool {
+        if self.frame_id() == id {
+            return false;
+        }
+        match self.frames.iter().position(|f| f.id == id) {
+            Some(idx) => {
+                self.sync_active_frame();
+                self.active_frame = idx;
+                self.state = self.frames[idx].state.clone();
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// State of frame `idx` (the live state when it is the active frame).
+    pub fn frame_state(&self, idx: usize) -> &DocState {
+        if idx == self.active_frame {
+            &self.state
+        } else {
+            &self.frames[idx].state
+        }
+    }
+
+    /// Flattened composite of frame `idx`.
+    pub fn frame_image(&self, idx: usize) -> RgbaImage {
+        self.frame_state(idx).flatten()
+    }
+
+    /// Run an image-wide operation (resize, canvas size, rotate, flip, crop)
+    /// over every frame so the animation stays consistent.
+    pub fn map_all_frames(&mut self, mut f: impl FnMut(&mut DocState)) {
+        f(&mut self.state);
+        for (i, frame) in self.frames.iter_mut().enumerate() {
+            if i != self.active_frame {
+                f(&mut frame.state);
+            }
+        }
+    }
+
     /// Apply a recorded edit forwards (redo) or backwards (undo).
     pub fn apply_edit(&mut self, edit: &Edit, forward: bool) {
         match edit {
-            Edit::Pixels { layer, rect, before, after, .. } => {
+            Edit::Pixels { frame, layer, rect, before, after, .. } => {
+                // An edit may belong to another frame; jump there first.
+                self.switch_to_frame_id(*frame);
                 if let Some(idx) = self.state.layer_index(*layer) {
                     let layer = &mut self.state.layers[idx];
                     let px = Arc::make_mut(&mut layer.pixels);
@@ -974,7 +1108,7 @@ impl Document {
                 }
             }
             Edit::Snapshot { before, after, .. } => {
-                self.state = if forward { after.clone() } else { before.clone() };
+                self.restore(if forward { after } else { before });
             }
         }
     }
@@ -1085,12 +1219,132 @@ mod tests {
             Arc::make_mut(&mut layer.pixels).put_pixel(1, 1, Rgba([0, 0, 0, 255]));
         }
         let after = extract_region(&doc.active().pixels, rect);
-        let edit = Edit::Pixels { layer: doc.active().id, rect, before, after, label: "Brush" };
+        let edit = Edit::Pixels { frame: doc.frame_id(), layer: doc.active().id, rect, before, after, label: "Brush" };
         doc.apply_edit(&edit, false);
         assert_eq!(doc.active().pixels.get_pixel(1, 1).0, [255, 255, 255, 255]);
         doc.apply_edit(&edit, true);
         assert_eq!(doc.active().pixels.get_pixel(1, 1).0, [0, 0, 0, 255]);
     }
+
+    #[test]
+    fn frames_switch_keeps_each_frames_pixels() {
+        let mut doc = Document::blank(4, 4, false);
+        assert_eq!(doc.frames.len(), 1);
+        // Add a second, transparent frame with its own layer id.
+        let id = doc.alloc_id();
+        let second = DocState {
+            width: 4,
+            height: 4,
+            layers: vec![Layer::new(id, "Layer 2", RgbaImage::new(4, 4))],
+            active: 0,
+            selection: None,
+        };
+        let fid = doc.alloc_id();
+        doc.frames.push(Frame { id: fid, state: second });
+        assert!(doc.switch_frame(1));
+        assert!(!doc.switch_frame(1));
+        assert_eq!(doc.active_frame, 1);
+        assert_eq!(doc.frame_id(), fid);
+        assert_eq!(doc.active().pixels.get_pixel(0, 0).0, [0, 0, 0, 0]);
+        // Paint on frame 2, go back to frame 1: frame 1 is untouched.
+        Arc::make_mut(&mut doc.state.layers[0].pixels).put_pixel(0, 0, Rgba([9, 9, 9, 255]));
+        assert!(doc.switch_frame(0));
+        assert_eq!(doc.active().pixels.get_pixel(0, 0).0, [255, 255, 255, 255]);
+        // Frame 2 kept the painted pixel in the strip.
+        assert_eq!(doc.frames[1].state.layers[0].pixels.get_pixel(0, 0).0, [9, 9, 9, 255]);
+        assert_eq!(doc.frame_image(1).get_pixel(0, 0).0, [9, 9, 9, 255]);
+        assert_eq!(doc.frame_image(0).get_pixel(0, 0).0, [255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn pixel_edit_undo_lands_on_the_right_frame() {
+        let mut doc = Document::blank(2, 2, false);
+        let fid1 = doc.frame_id();
+        let layer1 = doc.active().id;
+        let id = doc.alloc_id();
+        let fid2 = doc.alloc_id();
+        let transparent = RgbaImage::new(2, 2);
+        doc.frames.push(Frame {
+            id: fid2,
+            state: DocState {
+                width: 2,
+                height: 2,
+                layers: vec![Layer::new(id, "Layer 2", transparent)],
+                active: 0,
+                selection: None,
+            },
+        });
+        doc.switch_frame(1);
+        let rect = IRect::new(0, 0, 1, 1);
+        let before = extract_region(&doc.active().pixels, rect);
+        Arc::make_mut(&mut doc.state.layers[0].pixels).put_pixel(0, 0, Rgba([1, 2, 3, 255]));
+        let after = extract_region(&doc.active().pixels, rect);
+        let edit = Edit::Pixels { frame: fid2, layer: id, rect, before, after, label: "Brush" };
+        // Undo while frame 1 is showing: it must jump to frame 2 and patch that layer.
+        doc.switch_frame(0);
+        assert_eq!(doc.frame_id(), fid1);
+        doc.apply_edit(&edit, false);
+        assert_eq!(doc.frame_id(), fid2);
+        assert_eq!(doc.active().pixels.get_pixel(0, 0).0, [0, 0, 0, 0]);
+        assert_eq!(doc.frames[0].state.layers[0].pixels.get_pixel(0, 0).0, [255, 255, 255, 255]);
+        assert_eq!(doc.frames[0].state.layers[0].id, layer1);
+    }
+
+    #[test]
+    fn snapshot_restores_frames_added_and_deleted() {
+        let mut doc = Document::blank(2, 2, true);
+        let before = doc.snapshot();
+        let id = doc.alloc_id();
+        let fid = doc.alloc_id();
+        doc.frames.push(Frame {
+            id: fid,
+            state: DocState {
+                width: 2,
+                height: 2,
+                layers: vec![Layer::new(id, "Layer 2", RgbaImage::new(2, 2))],
+                active: 0,
+                selection: None,
+            },
+        });
+        doc.switch_frame(1);
+        Arc::make_mut(&mut doc.state.layers[0].pixels).put_pixel(0, 0, Rgba([7, 7, 7, 255]));
+        let after = doc.snapshot();
+        // Undo the reordering/distribution: the second frame disappears.
+        doc.restore(&before);
+        assert_eq!(doc.frames.len(), 1);
+        assert_eq!(doc.active_frame, 0);
+        // Redo brings it back with its painted pixel and selected frame.
+        doc.restore(&after);
+        assert_eq!(doc.frames.len(), 2);
+        assert_eq!(doc.active_frame, 1);
+        assert_eq!(doc.frame_image(1).get_pixel(0, 0).0, [7, 7, 7, 255]);
+    }
+
+    #[test]
+    fn map_all_frames_touches_every_frame() {
+        let mut doc = Document::blank(2, 2, false);
+        let id = doc.alloc_id();
+        let fid = doc.alloc_id();
+        doc.frames.push(Frame {
+            id: fid,
+            state: DocState {
+                width: 2,
+                height: 2,
+                layers: vec![Layer::new(id, "Layer 2", RgbaImage::from_pixel(2, 2, Rgba([1, 1, 1, 255])))],
+                active: 0,
+                selection: None,
+            },
+        });
+        doc.map_all_frames(|st| {
+            for l in &mut st.layers {
+                let px = Arc::make_mut(&mut l.pixels);
+                *px = crate::ops::flip_horizontal(px);
+            }
+        });
+        assert_eq!(doc.frame_image(0).get_pixel(0, 0).0, [255, 255, 255, 255]);
+        assert_eq!(doc.frame_image(1).get_pixel(0, 0).0, [1, 1, 1, 255]);
+    }
+
     #[test]
     fn blend_indices_stay_stable() {
         assert_eq!(BlendMode::ALL.len(), 19);

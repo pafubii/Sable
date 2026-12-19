@@ -29,9 +29,14 @@ impl eframe::App for Sable {
         }
         self.before_frame(ctx);
         self.handle_close_request(ctx);
+        self.tick_playback(ctx);
         self.handle_shortcuts(ctx);
         self.ensure_cache(ctx);
         self.ensure_thumbs(ctx);
+        self.ensure_onion(ctx);
+        if self.show_timeline {
+            self.ensure_frame_thumbs(ctx);
+        }
 
         TopBottomPanel::top("chrome")
             .frame(Frame::new().fill(theme::bg()).inner_margin(Margin::same(0)))
@@ -45,6 +50,14 @@ impl eframe::App for Sable {
             .exact_height(28.0)
             .show_separator_line(false)
             .show(ctx, |ui| self.status_bar(ui));
+        if self.show_timeline {
+            TopBottomPanel::bottom("timeline")
+                .frame(Frame::new().fill(theme::bg()).inner_margin(Margin::same(0)))
+                .exact_height(94.0)
+                .resizable(false)
+                .show_separator_line(false)
+                .show(ctx, |ui| self.timeline_panel(ui));
+        }
         SidePanel::left("tools")
             .frame(Frame::new().fill(theme::bg()).inner_margin(Margin { left: 8, right: 8, top: 8, bottom: 8 }))
             .exact_width(58.0)
@@ -100,7 +113,23 @@ impl Sable {
             return;
         }
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            if self.playing {
+                self.stop_playback();
+                self.set_status("Playback stopped");
+                return;
+            }
             self.menu = None;
+        }
+        // Comma / period step through animation frames (like most animation apps).
+        if self.menu.is_none() && self.dialog.is_none() {
+            if self.ctx_consume(ctx, Modifiers::NONE, Key::Comma) {
+                self.step_frame(-1);
+                return;
+            }
+            if self.ctx_consume(ctx, Modifiers::NONE, Key::Period) {
+                self.step_frame(1);
+                return;
+            }
         }
         let cmd = Modifiers::COMMAND;
         let cs = Modifiers { command: true, shift: true, ..Modifiers::NONE };
@@ -298,7 +327,7 @@ impl Sable {
             let idx = self.doc.state.active;
             crate::ops::shift_pixels(&self.doc.state.layers[idx].pixels, dx, dy)
         };
-        let before = self.doc.state.clone();
+        let before = self.doc.snapshot();
         self.doc.state.layers[self.doc.state.active].pixels = std::sync::Arc::new(after);
         self.commit_snapshot(before, "Nudge Layer", true);
         self.set_status(format!("Layer nudged by {dx}, {dy} px"));
@@ -441,6 +470,17 @@ impl Sable {
                     Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
                     Color32::WHITE,
                 );
+            }
+            // Onion skin: neighbours of the current frame ghosted over the canvas.
+            if self.onion && !self.playing {
+                let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+                // Previous frame a little stronger than the next one.
+                if let Some(tex) = &self.onion_tex[0] {
+                    painter.image(tex.id(), img, uv, Color32::from_white_alpha(64));
+                }
+                if let Some(tex) = &self.onion_tex[1] {
+                    painter.image(tex.id(), img, uv, Color32::from_white_alpha(40));
+                }
             }
             painter.rect_stroke(img, 3.0, Stroke::new(1.0_f32, theme::graph_grid()), StrokeKind::Outside);
 

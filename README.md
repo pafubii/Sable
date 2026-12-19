@@ -85,6 +85,35 @@ Merge Down and Merge Visible.
 **History** — the sidebar lists every step by name (including "Initial state");
 click any entry to jump back or forward, or use `Ctrl+Z` / `Ctrl+Shift+Z`.
 
+**Animation (2D frame-by-frame)** — the timeline only appears when you need it:
+Sable starts as a plain full-canvas art program. Turn the timeline on from the
+**Frames** chip in the status bar or **View → Show Timeline**; hide it again
+with the **×** on the timeline, the same chip, or the View menu. Opening a
+multi-frame `.sbl` shows the timeline automatically. Every frame is a full
+drawing with its own layers, so all tools, filters and adjustments work on the
+current frame.
+
+- Add an empty frame, duplicate the current frame, or delete a frame from the
+  timeline's transport buttons. New frames are inserted right after the current
+  one.
+- Click a frame's thumbnail to edit that frame; `,` and `.` (or the arrow
+  buttons) step to the previous / next frame, wrapping at the ends.
+- Press Play to preview the animation at the timeline's FPS (1–60, default 12).
+  Clicking on the canvas pauses playback.
+- **Onion skin** ghosts the previous frame (stronger) and next frame (fainter)
+  over the canvas so you can line drawings up; it hides while playing.
+- Image-wide operations — Image Size, Canvas Size, crop, flips, 90° rotations —
+  apply to every frame so the animation keeps one canvas size. Filters,
+  adjustments, Fill, Stroke, Free Transform and the Move tool act on the current
+  frame only.
+- Undo / Redo covers frame actions too; undoing a stroke made on another frame
+  jumps back to that frame.
+- Saving as `.sbl` stores every frame and the frame rate (older single-frame
+  `.sbl` files still open). Saving as PSD / XCF keeps only the current frame.
+- **File → Export Animated GIF…** writes all frames as one looping GIF at the
+  timeline FPS; **Export PNG Sequence…** writes `name_0001.png`, `name_0002.png`,
+  … into a folder you pick.
+
 **Transform** — Free Transform (`Ctrl+T`) scales, rotates and moves the active
 layer with a live preview: width/height percentages, a rotation angle, X/Y
 offsets, quick 90° rotate buttons and Reset. Pixels that fall outside the
@@ -128,12 +157,13 @@ resets them to black and white.
   that other viewers can show; XCF files use RLE-compressed tiles and open in
   GIMP. Adjustment layers, text layers and smart objects without pixels are
   skipped on import.
-- Export the flattened image as PNG, JPEG, BMP or TIFF.
+- Export the flattened image as PNG, JPEG, BMP or TIFF, or export the animation
+  as an animated GIF or a numbered PNG sequence.
 - Unsaved changes are protected with a Save / Don't Save / Cancel prompt.
 
 **View** — Fit to window, zoom to pointer with `Ctrl` + scroll (plain scroll
-pans), actual size, a guides overlay, a live zoom readout, and the Dark / Light
-appearance switch.
+pans), actual size, a guides overlay, a live zoom readout, the timeline,
+onion skin and the Dark / Light appearance switch.
 
 ## Keyboard shortcuts
 
@@ -156,6 +186,8 @@ menus and tooltips show the Mac glyphs automatically.
 | Zoom in / out / Fit / 100 % | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` / `Ctrl+1` |
 | Swap / reset colours | `X` / `D` |
 | Brush size | `[` / `]` |
+| Previous / next animation frame | `,` / `.` |
+| Stop animation playback | `Esc` |
 
 ## Project layout
 
@@ -167,7 +199,7 @@ menus and tooltips show the Mac glyphs automatically.
 | `packaging/` | Linux `.desktop` launcher and macOS `Info.plist` |
 | `.github/workflows/build.yml` | Builds Windows, Linux and macOS binaries on native runners and attaches them to tagged releases |
 | `assets/`, `tools/make_icon.py`, `build.rs` | App icon (`.png`, `.ico`, `.icns`) drawn by the script; `build.rs` embeds it in the Windows exe |
-| `src/doc.rs` | Document model: layers, blend modes, pixel-mask selections, labelled undo/redo history |
+| `src/doc.rs` | Document model: layers, blend modes, pixel-mask selections, animation frames, labelled undo/redo history |
 | `src/ops.rs` | Pixel operations: brush, clone, dodge/burn, line, bucket, gradient, SDF shapes, text, stroke, transform |
 | `src/filters.rs` | Adjustments and filters (selection-aware), Levels, Curves, Hue/Saturation |
 | `src/project.rs` | `.sbl` project format, PSD / XCF dispatch and image export |
@@ -180,8 +212,9 @@ menus and tooltips show the Mac glyphs automatically.
 
 ## Limits
 
-Canvases up to 8192 px per side and 30 megapixels, at most 128 layers. Undo
-history keeps 60 steps within a ~512 MB budget. Text rendering uses a system
+Canvases up to 8192 px per side and 30 megapixels, at most 128 layers and 512
+animation frames at 1–60 fps. Undo history keeps 60 steps within a ~512 MB
+budget. Text rendering uses a system
 font (Segoe UI, Arial, Helvetica, DejaVu Sans, Liberation Sans or Noto Sans).
 The appearance preference is stored in `%APPDATA%\Sable\settings.ini` on
 Windows, `~/Library/Application Support/Sable/settings.ini` on macOS and

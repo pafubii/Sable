@@ -461,13 +461,9 @@ pub fn decode(b: &[u8]) -> Result<Document, String> {
     let active = n - 1 - active_top;
     let next_id = layers.iter().map(|l| l.id).max().unwrap_or(0) + 1;
     let _ = &mut layers;
-    Ok(Document {
-        state: DocState { width: w, height: h, layers, active, selection: None },
-        title: "Untitled".into(),
-        path: None,
-        dirty: false,
-        next_id,
-    })
+    let mut doc = Document::with_state(DocState { width: w, height: h, layers, active, selection: None });
+    doc.next_id = next_id;
+    Ok(doc)
 }
 
 /// Read a hierarchy → level → tiles and return `(width, height, bpp, pixels)`

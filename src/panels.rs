@@ -10,7 +10,7 @@ use eframe::egui::{
 };
 
 use crate::app::{ColorSlot, Dialog, MenuId, Pending, Sable, Tool};
-use crate::doc::{BlendMode, Document, MAX_DIM};
+use crate::doc::{BlendMode, Document, MAX_DIM, MAX_FPS};
 use crate::filters::FilterKind;
 use crate::icons::{paint_icon, Icon};
 use crate::platform::shortcut_label;
@@ -134,6 +134,24 @@ pub fn text_chip(ui: &mut Ui, label: &str) -> Response {
         if hovered { theme::white() } else { theme::text_dim() },
     );
     resp
+}
+
+/// Small pill with an icon that stays lit while its panel is open (status bar toggles).
+fn toggle_chip(ui: &mut Ui, icon: Icon, label: &str, active: bool, tip: &str) -> Response {
+    let font = FontId::proportional(11.5);
+    let galley = ui.painter().layout_no_wrap(label.to_owned(), font.clone(), Color32::WHITE);
+    let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + 38.0, 24.0), Sense::click());
+    let hovered = resp.hovered();
+    let painter = ui.painter();
+    if active {
+        painter.rect_filled(rect, 8.0, theme::white());
+    } else if hovered {
+        painter.rect_filled(rect, 8.0, theme::hover());
+    }
+    let col = if active { theme::black() } else if hovered { theme::white() } else { theme::text_dim() };
+    paint_icon(painter, Rect::from_center_size(pos2(rect.left() + 14.0, rect.center().y), Vec2::splat(13.0)), icon, col, 1.45);
+    painter.text(pos2(rect.left() + 25.0, rect.center().y), Align2::LEFT_CENTER, label, font, col);
+    resp.on_hover_text(tip)
 }
 
 fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
@@ -343,6 +361,8 @@ enum Act {
     Save,
     SaveAs,
     Export,
+    ExportGif,
+    ExportSequence,
     Undo,
     Redo,
     Cut,
@@ -381,6 +401,14 @@ enum Act {
     Fit,
     Actual,
     ToggleGrid,
+    ToggleOnion,
+    ToggleTimeline,
+    TogglePlayback,
+    PrevFrame,
+    NextFrame,
+    NewFrame,
+    DupFrame,
+    DelFrame,
     SetTheme(theme::Theme),
 }
 
@@ -412,7 +440,7 @@ impl Sable {
     pub(crate) fn status_bar(&mut self, ui: &mut Ui) {
         let rect = ui.available_rect_before_wrap();
         let painter = ui.painter().clone();
-        let right_w = 300.0;
+        let right_w = 372.0;
         let clip = Rect::from_min_max(rect.min, pos2((rect.right() - right_w).max(rect.left() + 60.0), rect.bottom()));
         let (msg, col) = if self.now < self.status_until {
             (self.status.clone(), theme::text())
@@ -469,6 +497,192 @@ impl Sable {
         right.label(RichText::new(info).size(11.5).color(theme::text_dim()));
         if self.doc.state.selection.is_some() {
             right.label(RichText::new("·  Selection active").size(11.5).color(theme::text_faint()));
+        }
+        // Animation timeline switch: hidden by default so the window is just a canvas.
+        right.add_space(4.0);
+        let tl_tip = if self.show_timeline {
+            "Hide the animation timeline  (also View → Show Timeline, or the × on the timeline)"
+        } else {
+            "Show the animation timeline to draw frame-by-frame  (also View → Show Timeline)"
+        };
+        let tl_label = if self.show_timeline { "Frames".to_string() } else { format!("Frames ({})", self.doc.frames.len()) };
+        if toggle_chip(&mut right, Icon::Onion, &tl_label, self.show_timeline, tl_tip).clicked() {
+            self.toggle_timeline();
+        }
+    }
+
+    // ----- timeline (animation frames) --------------------------------------
+
+    pub(crate) fn timeline_panel(&mut self, ui: &mut Ui) {
+        let full = ui.available_rect_before_wrap();
+        let rect = Rect::from_min_size(full.min, vec2(full.width(), 94.0));
+        ui.allocate_rect(rect, Sense::hover());
+        ui.painter().hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1.0_f32, theme::line()));
+        let inner = Rect::from_min_max(rect.min + vec2(16.0, 0.0), rect.max - vec2(16.0, 0.0));
+        let mut bar = ui.new_child(UiBuilder::new().max_rect(inner).layout(Layout::left_to_right(Align::Center)));
+
+        let n = self.doc.frames.len();
+        let active = self.doc.active_frame.min(n - 1);
+        let mut act: Option<Act> = None;
+        let mut select: Option<usize> = None;
+
+        // Transport and frame actions.
+        bar.vertical(|ui| {
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                if icon_button(ui, Icon::StepBack, 28.0, false, &shortcut_label("Previous frame  (←)")).clicked() {
+                    act = Some(Act::PrevFrame);
+                }
+                let play_tip = if self.playing { "Pause playback  (Esc)".to_string() } else { format!("Play the animation at {} fps", self.doc.fps) };
+                if icon_button(ui, if self.playing { Icon::Pause } else { Icon::Play }, 32.0, self.playing, &play_tip).clicked() {
+                    act = Some(Act::TogglePlayback);
+                }
+                if icon_button(ui, Icon::StepForward, 28.0, false, &shortcut_label("Next frame  (→)")).clicked() {
+                    act = Some(Act::NextFrame);
+                }
+            });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                if icon_button(ui, Icon::Plus, 26.0, false, "New empty frame after the current one").clicked() {
+                    act = Some(Act::NewFrame);
+                }
+                if icon_button(ui, Icon::Duplicate, 26.0, false, "Duplicate the current frame").clicked() {
+                    act = Some(Act::DupFrame);
+                }
+                if icon_button(ui, Icon::Trash, 26.0, false, "Delete the current frame").clicked() {
+                    act = Some(Act::DelFrame);
+                }
+            });
+        });
+        bar.add_space(4.0);
+        vsep(&mut bar);
+        bar.add_space(6.0);
+
+        // Frame thumbnails.
+        let right_w = 300.0;
+        let strip_w = (bar.available_width() - right_w).max(120.0);
+        let playing = self.playing;
+        bar.allocate_ui_with_layout(vec2(strip_w, 78.0), Layout::left_to_right(Align::Center), |ui| {
+            ScrollArea::horizontal()
+                .id_salt("timeline-scroll")
+                .auto_shrink([false, false])
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
+                        for i in 0..n {
+                            let is_active = i == active;
+                            let (cell, resp) = ui.allocate_exact_size(vec2(84.0, 76.0), Sense::click());
+                            if playing && is_active {
+                                ui.scroll_to_rect(cell, Some(Align::Center));
+                            }
+                            let p = ui.painter();
+                            let th = Rect::from_min_max(cell.min + vec2(4.0, 4.0), cell.max - vec2(4.0, 22.0));
+                            p.rect_filled(th, 8.0, theme::thumb_bg());
+                            if let Some((_, tex)) = self.frame_thumbs.get(i) {
+                                p.image(tex.id(), th, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                            }
+                            let border = if is_active {
+                                theme::white()
+                            } else if resp.hovered() {
+                                theme::line_hi()
+                            } else {
+                                theme::swatch_ring()
+                            };
+                            p.rect_stroke(
+                                th,
+                                8.0,
+                                Stroke::new(if is_active { 2.0_f32 } else { 1.0_f32 }, border),
+                                StrokeKind::Outside,
+                            );
+                            let col = if is_active {
+                                theme::white()
+                            } else if resp.hovered() {
+                                theme::text()
+                            } else {
+                                theme::text_dim()
+                            };
+                            p.text(
+                                pos2(cell.center().x, cell.bottom() - 8.0),
+                                Align2::CENTER_CENTER,
+                                format!("{}", i + 1),
+                                FontId::monospace(10.5),
+                                col,
+                            );
+                            if resp.clicked() && !is_active {
+                                select = Some(i);
+                            }
+                        }
+                    });
+                });
+        });
+
+        bar.add_space(2.0);
+        vsep(&mut bar);
+        bar.add_space(6.0);
+
+        // Speed, onion skin toggle and the frame counter.
+        let mut fps = self.doc.fps;
+        let mut fps_changed = false;
+        let onion_on = self.onion;
+        // Fixed-width block so the close button after it always has room.
+        bar.allocate_ui_with_layout(vec2(right_w - 34.0, 78.0), Layout::top_down(Align::LEFT), |ui| {
+            ui.spacing_mut().slider_width = 108.0;
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("FPS").size(11.0).color(theme::text_dim()));
+                if ui.add(Slider::new(&mut fps, 1..=MAX_FPS).show_value(false).trailing_fill(true)).changed() {
+                    fps_changed = true;
+                }
+                ui.add_sized(
+                    [26.0, 18.0],
+                    Label::new(RichText::new(format!("{fps}")).size(11.5).color(theme::text()).monospace()),
+                );
+            });
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if icon_button(ui, Icon::Onion, 28.0, onion_on, "Onion skin — show the previous and next frames faintly over the canvas").clicked() {
+                    act = Some(Act::ToggleOnion);
+                }
+                ui.label(RichText::new("Onion").size(12.0).color(if onion_on { theme::white() } else { theme::text_dim() }));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(format!("Frame {} / {}", active + 1, n))
+                            .size(11.5)
+                            .color(theme::text_dim())
+                            .monospace(),
+                    );
+                });
+            });
+        });
+
+        // Close button: tuck the whole timeline away for plain painting.
+        bar.add_space(2.0);
+        bar.vertical(|ui| {
+            ui.add_space(8.0);
+            if icon_button(ui, Icon::Close, 24.0, false, "Hide the timeline — bring it back with the Frames chip or View → Show Timeline").clicked() {
+                act = Some(Act::ToggleTimeline);
+            }
+        });
+
+        if fps_changed {
+            self.set_fps(fps);
+        }
+        match act {
+            Some(Act::PrevFrame) => self.step_frame(-1),
+            Some(Act::NextFrame) => self.step_frame(1),
+            Some(Act::TogglePlayback) => self.toggle_playback(),
+            Some(Act::NewFrame) => self.add_frame(false),
+            Some(Act::DupFrame) => self.duplicate_frame(),
+            Some(Act::DelFrame) => self.delete_frame(),
+            Some(Act::ToggleOnion) => self.toggle_onion(),
+            Some(Act::ToggleTimeline) => self.toggle_timeline(),
+            _ => {}
+        }
+        if let Some(i) = select {
+            self.select_frame(i);
         }
     }
 
@@ -918,7 +1132,7 @@ impl Sable {
                 );
                 if resp.changed() {
                     if self.layer_edit.is_none() {
-                        self.layer_edit = Some(self.doc.state.clone());
+                        self.layer_edit = Some(self.doc.snapshot());
                     }
                     let idx = self.doc.state.active;
                     self.doc.state.layers[idx].opacity = opacity;
@@ -1158,6 +1372,8 @@ impl Sable {
                                 hit(menu_item(ui, Some(Icon::Save), "Save Project", "Ctrl+S", true), Act::Save, &mut act);
                                 hit(menu_item(ui, Some(Icon::Save), "Save Project As…", "Ctrl+Shift+S", true), Act::SaveAs, &mut act);
                                 hit(menu_item(ui, Some(Icon::Export), "Export Image…", "Ctrl+Shift+E", true), Act::Export, &mut act);
+                                hit(menu_item(ui, None, "Export Animated GIF…", "", true), Act::ExportGif, &mut act);
+                                hit(menu_item(ui, None, "Export PNG Sequence…", "", true), Act::ExportSequence, &mut act);
                             }
                             MenuId::Edit => {
                                 hit(menu_item(ui, Some(Icon::Undo), &undo_label, "Ctrl+Z", can_undo), Act::Undo, &mut act);
@@ -1248,6 +1464,40 @@ impl Sable {
                                     Act::ToggleGrid,
                                     &mut act,
                                 );
+                                hit(
+                                    menu_item(
+                                        ui,
+                                        if self.show_timeline { Some(Icon::Check) } else { None },
+                                        "Show Timeline",
+                                        "",
+                                        true,
+                                    ),
+                                    Act::ToggleTimeline,
+                                    &mut act,
+                                );
+                                menu_sep(ui);
+                                hit(
+                                    menu_item(
+                                        ui,
+                                        Some(if self.playing { Icon::Pause } else { Icon::Play }),
+                                        if self.playing { "Pause Animation" } else { "Play Animation" },
+                                        "",
+                                        self.doc.frames.len() > 1,
+                                    ),
+                                    Act::TogglePlayback,
+                                    &mut act,
+                                );
+                                hit(
+                                    menu_item(
+                                        ui,
+                                        if self.onion { Some(Icon::Check) } else { None },
+                                        "Onion Skin",
+                                        "",
+                                        true,
+                                    ),
+                                    Act::ToggleOnion,
+                                    &mut act,
+                                );
                                 menu_sep(ui);
                                 let cur = theme::current();
                                 hit(
@@ -1285,6 +1535,8 @@ impl Sable {
                 self.save_project_as();
             }
             Act::Export => self.export_dialog(),
+            Act::ExportGif => self.export_gif_dialog(),
+            Act::ExportSequence => self.export_sequence_dialog(),
             Act::Undo => self.undo(),
             Act::Redo => self.redo(),
             Act::Cut => self.cut_selection(),
@@ -1329,6 +1581,14 @@ impl Sable {
                 self.show_grid = !self.show_grid;
                 let _ = ctx;
             }
+            Act::ToggleOnion => self.toggle_onion(),
+            Act::ToggleTimeline => self.toggle_timeline(),
+            Act::TogglePlayback => self.toggle_playback(),
+            Act::PrevFrame => self.step_frame(-1),
+            Act::NextFrame => self.step_frame(1),
+            Act::NewFrame => self.add_frame(false),
+            Act::DupFrame => self.duplicate_frame(),
+            Act::DelFrame => self.delete_frame(),
             Act::SetTheme(t) => {
                 theme::set(t);
                 theme::save(t);
@@ -1474,8 +1734,9 @@ impl Sable {
                             Dialog::Filter { kind, before, layer_id } => {
                                 let title = kind.title().to_string();
                                 let layer_name = before
+                                    .state
                                     .layer_index(*layer_id)
-                                    .map(|i| before.layers[i].name.clone())
+                                    .map(|i| before.state.layers[i].name.clone())
                                     .unwrap_or_else(|| "layer".into());
                                 dialog_title(ui, &title, &format!("Live preview on layer “{layer_name}”. Nothing is final until you click Apply."));
                                 ui.add_space(2.0);
@@ -1514,8 +1775,8 @@ impl Sable {
                                         }
                                     }
                                     FilterKind::Levels { in_black, gamma, in_white, out_black, out_white } => {
-                                        if let Some(idx) = before.layer_index(*layer_id) {
-                                            let hist = histogram_of(&before.layers[idx].pixels);
+                                        if let Some(idx) = before.state.layer_index(*layer_id) {
+                                            let hist = histogram_of(&before.state.layers[idx].pixels);
                                             hist_strip(ui, &hist, 0);
                                         }
                                         preview_changed |= param_slider(ui, "Input black", in_black, 0.0..=250.0, |v| format!("{v:.0}"));
@@ -1529,8 +1790,8 @@ impl Sable {
                                         if ui.horizontal(|ui| {
                                             let mut r = false;
                                             if text_chip(ui, "Auto levels").on_hover_text("Stretch the histogram to full black / white").clicked() {
-                                                if let Some(idx) = before.layer_index(*layer_id) {
-                                                    let (lo, hi) = hist_range(&before.layers[idx].pixels);
+                                                if let Some(idx) = before.state.layer_index(*layer_id) {
+                                                    let (lo, hi) = hist_range(&before.state.layers[idx].pixels);
                                                     *in_black = lo;
                                                     *in_white = hi.max(lo + 1.0);
                                                     *gamma = 1.0;
@@ -1553,8 +1814,8 @@ impl Sable {
                                         }
                                     }
                                     FilterKind::Curves { points } => {
-                                        if let Some(idx) = before.layer_index(*layer_id) {
-                                            let hist = histogram_of(&before.layers[idx].pixels);
+                                        if let Some(idx) = before.state.layer_index(*layer_id) {
+                                            let hist = histogram_of(&before.state.layers[idx].pixels);
                                             let (changed, reset) = curves_editor(ui, points, &hist);
                                             preview_changed |= changed;
                                             if reset {
@@ -1766,7 +2027,7 @@ impl Sable {
                                     }
                                 });
                                 ui.add_space(4.0);
-                                ui.label(RichText::new(format!("Current canvas: {} × {} px", before.width, before.height)).size(11.5).color(theme::text_faint()));
+                                ui.label(RichText::new(format!("Current canvas: {} × {} px", before.state.width, before.state.height)).size(11.5).color(theme::text_faint()));
                                 if let Some(ok) = dialog_buttons(ui, "Cancel", "Apply", true) {
                                     outcome = Some(if ok { Outcome::Apply } else { Outcome::Cancel });
                                 }

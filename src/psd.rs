@@ -207,13 +207,9 @@ pub fn decode(bytes: &[u8]) -> Result<Document, String> {
 
     let next_id = layers.iter().map(|l| l.id).max().unwrap_or(0) + 1;
     let active = layers.len() - 1;
-    Ok(Document {
-        state: DocState { width: w, height: h, layers, active, selection: None },
-        title: "Untitled".into(),
-        path: None,
-        dirty: false,
-        next_id,
-    })
+    let mut doc = Document::with_state(DocState { width: w, height: h, layers, active, selection: None });
+    doc.next_id = next_id;
+    Ok(doc)
 }
 
 /// Encode the document as an 8-bit RGB PSD with all layers and a merged preview.
