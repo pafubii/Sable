@@ -7,7 +7,13 @@ black, white and grey.
 
 ![Sable](docs/screenshot.png)
 
-## Running
+## Download
+
+Grab the ready-to-run Windows build from the
+[latest release](https://github.com/pafubii/sable/releases/latest):
+`sable.exe` is a single file with no installer and no dependencies.
+
+## Running from source
 
 ```powershell
 cargo run --release
