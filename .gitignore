@@ -1,0 +1,13 @@
+# Rust build output
+/target/
+
+# Local project / export files
+*.sbl
+*.sbl.bak
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+*.swp
+.idea/
+.vscode/

@@ -1,0 +1,726 @@
+//! Core document model: layers, selections, blending and the undo history.
+#![allow(dead_code)] // reusable helpers kept for completeness and tests
+
+use std::sync::Arc;
+
+use image::{Rgba, RgbaImage};
+
+/// Hard limits that keep the editor responsive on ordinary machines.
+pub const MAX_DIM: u32 = 8192;
+pub const MAX_PIXELS: u64 = 30_000_000;
+pub const HISTORY_LIMIT: usize = 60;
+
+// ---------------------------------------------------------------------------
+// Blend modes
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlendMode {
+    Normal,
+    Multiply,
+    Screen,
+    Overlay,
+    Darken,
+    Lighten,
+    Add,
+    Difference,
+}
+
+impl BlendMode {
+    pub const ALL: [BlendMode; 8] = [
+        BlendMode::Normal,
+        BlendMode::Multiply,
+        BlendMode::Screen,
+        BlendMode::Overlay,
+        BlendMode::Darken,
+        BlendMode::Lighten,
+        BlendMode::Add,
+        BlendMode::Difference,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            BlendMode::Normal => "Normal",
+            BlendMode::Multiply => "Multiply",
+            BlendMode::Screen => "Screen",
+            BlendMode::Overlay => "Overlay",
+            BlendMode::Darken => "Darken",
+            BlendMode::Lighten => "Lighten",
+            BlendMode::Add => "Add",
+            BlendMode::Difference => "Difference",
+        }
+    }
+
+    pub fn index(self) -> u8 {
+        Self::ALL.iter().position(|m| *m == self).unwrap_or(0) as u8
+    }
+
+    pub fn from_index(i: u8) -> Self {
+        Self::ALL.get(i as usize).copied().unwrap_or(BlendMode::Normal)
+    }
+}
+
+#[inline]
+fn blend_channel(mode: BlendMode, b: f32, s: f32) -> f32 {
+    match mode {
+        BlendMode::Normal => s,
+        BlendMode::Multiply => b * s,
+        BlendMode::Screen => b + s - b * s,
+        BlendMode::Overlay => {
+            if b < 0.5 {
+                2.0 * b * s
+            } else {
+                1.0 - 2.0 * (1.0 - b) * (1.0 - s)
+            }
+        }
+        BlendMode::Darken => b.min(s),
+        BlendMode::Lighten => b.max(s),
+        BlendMode::Add => (b + s).min(1.0),
+        BlendMode::Difference => (b - s).abs(),
+    }
+}
+
+#[inline]
+pub fn to_u8(v: f32) -> u8 {
+    (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
+}
+
+/// Source-over composite of straight-alpha RGBA pixels with a blend mode.
+#[inline]
+pub fn blended(dst: [u8; 4], src: [u8; 4], opacity: f32, mode: BlendMode) -> [u8; 4] {
+    let sa = src[3] as f32 / 255.0 * opacity;
+    if sa <= 0.0 {
+        return dst;
+    }
+    if sa >= 1.0 && mode == BlendMode::Normal {
+        return [src[0], src[1], src[2], 255];
+    }
+    let da = dst[3] as f32 / 255.0;
+    if sa >= 1.0 && da <= 0.0 {
+        return src;
+    }
+    let sr = src[0] as f32 / 255.0;
+    let sg = src[1] as f32 / 255.0;
+    let sb = src[2] as f32 / 255.0;
+    let dr = dst[0] as f32 / 255.0;
+    let dg = dst[1] as f32 / 255.0;
+    let db = dst[2] as f32 / 255.0;
+
+    // Where the backdrop is transparent the blend mode fades out so that
+    // semi-transparent layer edges do not pick up a dark fringe.
+    let mix = |b: f32, s: f32| (1.0 - da) * s + da * blend_channel(mode, b, s);
+    let cr = mix(dr, sr);
+    let cg = mix(dg, sg);
+    let cb = mix(db, sb);
+
+    let oa = sa + da * (1.0 - sa);
+    if oa <= 0.0 {
+        return [0, 0, 0, 0];
+    }
+    let back = da * (1.0 - sa);
+    let or = (sa * cr + back * dr) / oa;
+    let og = (sa * cg + back * dg) / oa;
+    let ob = (sa * cb + back * db) / oa;
+    [to_u8(or), to_u8(og), to_u8(ob), to_u8(oa)]
+}
+
+/// Blend a source pixel with *straight* colour and alpha over a destination pixel.
+#[inline]
+pub fn blend_straight(dst: &mut Rgba<u8>, r: f32, g: f32, b: f32, a: f32) {
+    let res = blended(dst.0, [to_u8(r), to_u8(g), to_u8(b), to_u8(a)], 1.0, BlendMode::Normal);
+    dst.0 = res;
+}
+
+// ---------------------------------------------------------------------------
+// Integer rectangles
+// ---------------------------------------------------------------------------
+
+/// Half-open pixel rectangle: x in x0..x1, y in y0..y1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IRect {
+    pub x0: u32,
+    pub y0: u32,
+    pub x1: u32,
+    pub y1: u32,
+}
+
+impl IRect {
+    pub fn new(x0: u32, y0: u32, x1: u32, y1: u32) -> Self {
+        Self {
+            x0: x0.min(x1),
+            y0: y0.min(y1),
+            x1: x0.max(x1),
+            y1: y0.max(y1),
+        }
+    }
+
+    pub fn width(&self) -> u32 {
+        self.x1.saturating_sub(self.x0)
+    }
+
+    pub fn height(&self) -> u32 {
+        self.y1.saturating_sub(self.y0)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.x1 <= self.x0 || self.y1 <= self.y0
+    }
+
+    pub fn area(&self) -> u64 {
+        self.width() as u64 * self.height() as u64
+    }
+
+    /// Smallest pixel rect covering the float rectangle, clamped to the document.
+    pub fn from_f32_clamped(xa: f32, ya: f32, xb: f32, yb: f32, w: u32, h: u32) -> Self {
+        let a = xa.min(xb).floor().clamp(0.0, w as f32) as u32;
+        let b = xa.max(xb).ceil().clamp(0.0, w as f32) as u32;
+        let c = ya.min(yb).floor().clamp(0.0, h as f32) as u32;
+        let d = ya.max(yb).ceil().clamp(0.0, h as f32) as u32;
+        Self { x0: a, y0: c, x1: b, y1: d }
+    }
+
+    pub fn expand(&self, margin: i32, w: u32, h: u32) -> Self {
+        let x0 = (self.x0 as i32 - margin).clamp(0, w as i32) as u32;
+        let y0 = (self.y0 as i32 - margin).clamp(0, h as i32) as u32;
+        let x1 = (self.x1 as i32 + margin).clamp(0, w as i32) as u32;
+        let y1 = (self.y1 as i32 + margin).clamp(0, h as i32) as u32;
+        Self { x0, y0, x1, y1 }
+    }
+
+    pub fn intersect(&self, other: &IRect) -> Option<IRect> {
+        let r = IRect {
+            x0: self.x0.max(other.x0),
+            y0: self.y0.max(other.y0),
+            x1: self.x1.min(other.x1),
+            y1: self.y1.min(other.y1),
+        };
+        if r.is_empty() {
+            None
+        } else {
+            Some(r)
+        }
+    }
+
+    pub fn union(a: Option<IRect>, b: IRect) -> IRect {
+        if b.is_empty() {
+            return a.unwrap_or(b);
+        }
+        match a {
+            Some(a) if !a.is_empty() => IRect {
+                x0: a.x0.min(b.x0),
+                y0: a.y0.min(b.y0),
+                x1: a.x1.max(b.x1),
+                y1: a.y1.max(b.y1),
+            },
+            _ => b,
+        }
+    }
+}
+
+pub fn extract_region(img: &RgbaImage, rect: IRect) -> Vec<u8> {
+    let rw = rect.width() as usize;
+    let rh = rect.height() as usize;
+    let mut out = Vec::with_capacity(rw * rh * 4);
+    if rect.is_empty() {
+        return out;
+    }
+    let raw = img.as_raw();
+    let stride = img.width() as usize * 4;
+    for y in rect.y0..rect.y1 {
+        let start = y as usize * stride + rect.x0 as usize * 4;
+        out.extend_from_slice(&raw[start..start + rw * 4]);
+    }
+    out
+}
+
+pub fn write_region(img: &mut RgbaImage, rect: IRect, data: &[u8]) {
+    if rect.is_empty() {
+        return;
+    }
+    let rw = rect.width() as usize;
+    let rh = rect.height() as usize;
+    if data.len() < rw * rh * 4 {
+        return;
+    }
+    let stride = img.width() as usize * 4;
+    let raw: &mut [u8] = &mut *img;
+    for (row, y) in (rect.y0..rect.y1).enumerate() {
+        let start = y as usize * stride + rect.x0 as usize * 4;
+        raw[start..start + rw * 4].copy_from_slice(&data[row * rw * 4..(row + 1) * rw * 4]);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Selection
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SelShape {
+    Rect,
+    Ellipse,
+}
+
+/// A rectangular or elliptical selection, optionally inverted.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Selection {
+    pub shape: SelShape,
+    pub x0: f32,
+    pub y0: f32,
+    pub x1: f32,
+    pub y1: f32,
+    pub inverted: bool,
+}
+
+impl Selection {
+    pub fn new(shape: SelShape, xa: f32, ya: f32, xb: f32, yb: f32, inverted: bool) -> Self {
+        Self {
+            shape,
+            x0: xa.min(xb),
+            y0: ya.min(yb),
+            x1: xa.max(xb),
+            y1: ya.max(yb),
+            inverted,
+        }
+    }
+
+    pub fn from_drag(shape: SelShape, a: (f32, f32), b: (f32, f32), w: u32, h: u32) -> Self {
+        let cx = |v: f32| v.clamp(0.0, w as f32);
+        let cy = |v: f32| v.clamp(0.0, h as f32);
+        Self::new(shape, cx(a.0), cy(a.1), cx(b.0), cy(b.1), false)
+    }
+
+    pub fn is_tiny(&self) -> bool {
+        !self.inverted && ((self.x1 - self.x0) < 1.5 || (self.y1 - self.y0) < 1.5)
+    }
+
+    pub fn contains(&self, x: f32, y: f32) -> bool {
+        let inside = match self.shape {
+            SelShape::Rect => x >= self.x0 && x < self.x1 && y >= self.y0 && y < self.y1,
+            SelShape::Ellipse => {
+                if x < self.x0 || x >= self.x1 || y < self.y0 || y >= self.y1 {
+                    false
+                } else {
+                    let cx = (self.x0 + self.x1) * 0.5;
+                    let cy = (self.y0 + self.y1) * 0.5;
+                    let rx = ((self.x1 - self.x0) * 0.5).max(1e-4);
+                    let ry = ((self.y1 - self.y0) * 0.5).max(1e-4);
+                    let dx = (x - cx) / rx;
+                    let dy = (y - cy) / ry;
+                    dx * dx + dy * dy <= 1.0
+                }
+            }
+        };
+        inside != self.inverted
+    }
+
+    /// Pixel bounds touched by the selection.
+    pub fn pixel_bounds(&self, w: u32, h: u32) -> IRect {
+        if self.inverted {
+            IRect::new(0, 0, w, h)
+        } else {
+            IRect::from_f32_clamped(self.x0, self.y0, self.x1, self.y1, w, h)
+        }
+    }
+}
+
+#[inline]
+pub fn selected(sel: Option<&Selection>, x: u32, y: u32) -> bool {
+    match sel {
+        Some(s) => s.contains(x as f32 + 0.5, y as f32 + 0.5),
+        None => true,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Layers and document state
+// ---------------------------------------------------------------------------
+
+#[derive(Clone)]
+pub struct Layer {
+    pub id: u64,
+    pub name: String,
+    pub pixels: Arc<RgbaImage>,
+    pub visible: bool,
+    pub opacity: f32,
+    pub blend: BlendMode,
+}
+
+impl Layer {
+    pub fn new(id: u64, name: impl Into<String>, pixels: RgbaImage) -> Self {
+        Self {
+            id,
+            name: name.into(),
+            pixels: Arc::new(pixels),
+            visible: true,
+            opacity: 1.0,
+            blend: BlendMode::Normal,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct DocState {
+    pub width: u32,
+    pub height: u32,
+    pub layers: Vec<Layer>,
+    pub active: usize,
+    pub selection: Option<Selection>,
+}
+
+fn composite_layers_region(layers: &[Layer], width: u32, height: u32, rect: IRect, out: &mut RgbaImage) {
+    let rw = rect.width() as usize;
+    let out_raw: &mut [u8] = &mut *out;
+    let stride = width as usize * 4;
+    for layer in layers {
+        if !layer.visible || layer.opacity <= 0.0 {
+            continue;
+        }
+        if layer.pixels.width() != width || layer.pixels.height() != height {
+            continue;
+        }
+        let src: &[u8] = layer.pixels.as_raw();
+        let opacity = layer.opacity;
+        let mode = layer.blend;
+        let fast_normal = mode == BlendMode::Normal && opacity >= 1.0;
+        for (row, y) in (rect.y0..rect.y1).enumerate() {
+            let srow = y as usize * stride;
+            let drow = row * rw * 4;
+            for col in 0..rw {
+                let si = srow + (rect.x0 as usize + col) * 4;
+                let sa = src[si + 3];
+                if sa == 0 {
+                    continue;
+                }
+                let di = drow + col * 4;
+                let dst = [out_raw[di], out_raw[di + 1], out_raw[di + 2], out_raw[di + 3]];
+                if fast_normal && sa == 255 {
+                    out_raw[di..di + 4].copy_from_slice(&src[si..si + 4]);
+                } else {
+                    let res = blended(dst, [src[si], src[si + 1], src[si + 2], sa], opacity, mode);
+                    out_raw[di..di + 4].copy_from_slice(&res);
+                }
+            }
+        }
+    }
+    let _ = height;
+}
+
+impl DocState {
+    pub fn active_layer(&self) -> &Layer {
+        &self.layers[self.active.min(self.layers.len() - 1)]
+    }
+
+    pub fn active_layer_mut(&mut self) -> &mut Layer {
+        let i = self.active.min(self.layers.len() - 1);
+        &mut self.layers[i]
+    }
+
+    pub fn layer_index(&self, id: u64) -> Option<usize> {
+        self.layers.iter().position(|l| l.id == id)
+    }
+
+    /// Flatten every visible layer into a single RGBA image.
+    pub fn flatten(&self) -> RgbaImage {
+        let rect = IRect::new(0, 0, self.width, self.height);
+        let mut out = RgbaImage::new(self.width, self.height);
+        composite_layers_region(&self.layers, self.width, self.height, rect, &mut out);
+        out
+    }
+
+    /// Composite only a sub-rectangle of the document (used for live brush updates).
+    pub fn composite_region(&self, rect: IRect) -> RgbaImage {
+        let mut out = RgbaImage::new(rect.width(), rect.height());
+        composite_layers_region(&self.layers, self.width, self.height, rect, &mut out);
+        out
+    }
+}
+
+// ---------------------------------------------------------------------------
+// History
+// ---------------------------------------------------------------------------
+
+#[derive(Clone)]
+pub enum Edit {
+    /// A rectangular change inside one layer (used for brush strokes and shapes).
+    Pixels {
+        layer: u64,
+        rect: IRect,
+        before: Vec<u8>,
+        after: Vec<u8>,
+        label: &'static str,
+    },
+    /// A complete document-state change (cheap thanks to shared pixel buffers).
+    Snapshot {
+        before: DocState,
+        after: DocState,
+        label: &'static str,
+        pixels: bool,
+    },
+}
+
+impl Edit {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Edit::Pixels { label, .. } => label,
+            Edit::Snapshot { label, .. } => label,
+        }
+    }
+
+    pub fn affects_pixels(&self) -> bool {
+        match self {
+            Edit::Pixels { .. } => true,
+            Edit::Snapshot { pixels, .. } => *pixels,
+        }
+    }
+
+    fn byte_size(&self) -> usize {
+        match self {
+            Edit::Pixels { before, after, .. } => before.len() + after.len(),
+            Edit::Snapshot { before, after, pixels, .. } => {
+                // Only count the layer buffers that this edit keeps alive.
+                let mut n = 0usize;
+                if *pixels {
+                    for (b, a) in before.layers.iter().zip(after.layers.iter()) {
+                        if !Arc::ptr_eq(&b.pixels, &a.pixels) {
+                            n += b.pixels.as_raw().len() + a.pixels.as_raw().len();
+                        }
+                    }
+                    let extra = before.layers.len().saturating_sub(after.layers.len())
+                        + after.layers.len().saturating_sub(before.layers.len());
+                    n += extra * 1_000_000;
+                }
+                n
+            }
+        }
+    }
+}
+
+pub struct History {
+    undo: Vec<Edit>,
+    redo: Vec<Edit>,
+    limit: usize,
+}
+
+impl History {
+    pub fn new() -> Self {
+        Self { undo: Vec::new(), redo: Vec::new(), limit: HISTORY_LIMIT }
+    }
+
+    pub fn push(&mut self, edit: Edit) {
+        self.undo.push(edit);
+        self.redo.clear();
+        // Drop the oldest edits when the stack grows past the limit or uses
+        // too much memory (~512 MB budget), always keeping the latest edit.
+        loop {
+            let too_many = self.undo.len() > self.limit;
+            let too_big = self.undo.len() > 1 && self.undo.iter().map(Edit::byte_size).sum::<usize>() > 512 * 1024 * 1024;
+            if too_many || too_big {
+                self.undo.remove(0);
+            } else {
+                break;
+            }
+        }
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    pub fn undo_label(&self) -> Option<&'static str> {
+        self.undo.last().map(Edit::label)
+    }
+
+    pub fn redo_label(&self) -> Option<&'static str> {
+        self.redo.last().map(Edit::label)
+    }
+
+    pub fn pop_undo(&mut self) -> Option<Edit> {
+        self.undo.pop()
+    }
+
+    pub fn pop_redo(&mut self) -> Option<Edit> {
+        self.redo.pop()
+    }
+
+    pub fn push_redo(&mut self, edit: Edit) {
+        self.redo.push(edit);
+    }
+
+    pub fn push_undo(&mut self, edit: Edit) {
+        self.undo.push(edit);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Document
+// ---------------------------------------------------------------------------
+
+pub struct Document {
+    pub state: DocState,
+    /// Display name, e.g. "Untitled" or "photo.png".
+    pub title: String,
+    /// Path of the layered project file, if the document was saved as `.sbl`.
+    pub path: Option<std::path::PathBuf>,
+    pub dirty: bool,
+    pub next_id: u64,
+}
+
+impl Document {
+    fn base_state(width: u32, height: u32, layers: Vec<Layer>, active: usize) -> DocState {
+        DocState { width, height, layers, active, selection: None }
+    }
+
+    pub fn blank(width: u32, height: u32, transparent: bool) -> Self {
+        let pixels = if transparent {
+            RgbaImage::new(width, height)
+        } else {
+            RgbaImage::from_pixel(width, height, Rgba([255, 255, 255, 255]))
+        };
+        let layer = Layer::new(1, "Background", pixels);
+        Self {
+            state: Self::base_state(width, height, vec![layer], 0),
+            title: "Untitled".into(),
+            path: None,
+            dirty: false,
+            next_id: 2,
+        }
+    }
+
+    pub fn from_image(img: RgbaImage, title: impl Into<String>) -> Self {
+        let (w, h) = img.dimensions();
+        let layer = Layer::new(1, "Background", img);
+        Self {
+            state: Self::base_state(w, h, vec![layer], 0),
+            title: title.into(),
+            path: None,
+            dirty: false,
+            next_id: 2,
+        }
+    }
+
+    pub fn alloc_id(&mut self) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        id
+    }
+
+    pub fn active(&self) -> &Layer {
+        self.state.active_layer()
+    }
+
+    pub fn active_mut(&mut self) -> &mut Layer {
+        self.state.active_layer_mut()
+    }
+
+    /// Apply a recorded edit forwards (redo) or backwards (undo).
+    pub fn apply_edit(&mut self, edit: &Edit, forward: bool) {
+        match edit {
+            Edit::Pixels { layer, rect, before, after, .. } => {
+                if let Some(idx) = self.state.layer_index(*layer) {
+                    let layer = &mut self.state.layers[idx];
+                    let px = Arc::make_mut(&mut layer.pixels);
+                    if px.width() as u32 == self.state.width && px.height() as u32 == self.state.height {
+                        write_region(px, *rect, if forward { after } else { before });
+                    }
+                }
+            }
+            Edit::Snapshot { before, after, .. } => {
+                self.state = if forward { after.clone() } else { before.clone() };
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normal_blend_opaque_replaces() {
+        let out = blended([10, 20, 30, 255], [200, 100, 50, 255], 1.0, BlendMode::Normal);
+        assert_eq!(out, [200, 100, 50, 255]);
+    }
+
+    #[test]
+    fn multiply_darkens() {
+        let out = blended([255, 128, 0, 255], [128, 128, 255, 255], 1.0, BlendMode::Multiply);
+        assert_eq!(out, [128, 64, 0, 255]);
+    }
+
+    #[test]
+    fn half_opacity_over_white() {
+        let out = blended([255, 255, 255, 255], [0, 0, 0, 255], 0.5, BlendMode::Normal);
+        assert!((out[0] as i32 - 128).abs() <= 1);
+        assert_eq!(out[3], 255);
+    }
+
+    #[test]
+    fn overlay_on_transparent_uses_source() {
+        let out = blended([0, 0, 0, 0], [200, 50, 10, 255], 1.0, BlendMode::Overlay);
+        assert_eq!(out, [200, 50, 10, 255]);
+    }
+
+    #[test]
+    fn selection_inversion() {
+        let s = Selection::new(SelShape::Rect, 2.0, 2.0, 4.0, 4.0, true);
+        assert!(!s.contains(3.2, 3.2));
+        assert!(s.contains(0.5, 0.5));
+        assert_eq!(s.pixel_bounds(10, 10), IRect::new(0, 0, 10, 10));
+    }
+
+    #[test]
+    fn ellipse_selection_contains() {
+        let s = Selection::new(SelShape::Ellipse, 0.0, 0.0, 10.0, 10.0, false);
+        assert!(s.contains(5.0, 5.0));
+        assert!(!s.contains(0.5, 0.5));
+    }
+
+    #[test]
+    fn regions_roundtrip() {
+        let mut img = RgbaImage::from_pixel(8, 8, Rgba([1, 2, 3, 255]));
+        let rect = IRect::new(2, 3, 5, 7);
+        let data = extract_region(&img, rect);
+        assert_eq!(data.len(), 3 * 4 * 4);
+        write_region(&mut img, rect, &vec![9u8; data.len()]);
+        assert_eq!(img.get_pixel(2, 3).0, [9, 9, 9, 9]);
+        assert_eq!(img.get_pixel(1, 3).0, [1, 2, 3, 255]);
+        assert_eq!(img.get_pixel(5, 3).0, [1, 2, 3, 255]);
+    }
+
+    #[test]
+    fn composite_region_matches_flatten() {
+        let mut d = Document::blank(16, 12, true);
+        let mut top = RgbaImage::from_pixel(16, 12, Rgba([0, 0, 0, 128]));
+        top.put_pixel(4, 4, Rgba([255, 255, 255, 255]));
+        d.state.layers.push(Layer::new(3, "Top", top));
+        let flat = d.state.flatten();
+        let rect = IRect::new(2, 2, 9, 8);
+        let region = d.state.composite_region(rect);
+        for y in rect.y0..rect.y1 {
+            for x in rect.x0..rect.x1 {
+                assert_eq!(flat.get_pixel(x, y), region.get_pixel(x - rect.x0, y - rect.y0));
+            }
+        }
+    }
+
+    #[test]
+    fn history_undo_redo_pixels() {
+        let mut doc = Document::blank(4, 4, false);
+        let rect = IRect::new(1, 1, 2, 2);
+        let before = extract_region(&doc.active().pixels, rect);
+        {
+            let layer = &mut doc.state.layers[0];
+            Arc::make_mut(&mut layer.pixels).put_pixel(1, 1, Rgba([0, 0, 0, 255]));
+        }
+        let after = extract_region(&doc.active().pixels, rect);
+        let edit = Edit::Pixels { layer: doc.active().id, rect, before, after, label: "Brush" };
+        doc.apply_edit(&edit, false);
+        assert_eq!(doc.active().pixels.get_pixel(1, 1).0, [255, 255, 255, 255]);
+        doc.apply_edit(&edit, true);
+        assert_eq!(doc.active().pixels.get_pixel(1, 1).0, [0, 0, 0, 255]);
+    }
+}
