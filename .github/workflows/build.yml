@@ -36,6 +36,7 @@ jobs:
           mkdir -p dist/sable-linux-x86_64
           cp target/release/sable dist/sable-linux-x86_64/sable
           cp packaging/sable.desktop dist/sable-linux-x86_64/sable.desktop
+          cp assets/icon.png dist/sable-linux-x86_64/sable.png
           chmod +x dist/sable-linux-x86_64/sable
           tar -C dist -czf dist/sable-linux-x86_64.tar.gz sable-linux-x86_64
           tar -tzvf dist/sable-linux-x86_64.tar.gz
@@ -69,6 +70,7 @@ jobs:
             target/aarch64-apple-darwin/release/sable \
             target/x86_64-apple-darwin/release/sable
           cp packaging/macos/Info.plist "$APP/Contents/Info.plist"
+          cp assets/icon.icns "$APP/Contents/Resources/AppIcon.icns"
           lipo -info "$APP/Contents/MacOS/sable"
           codesign --force --deep --sign - "$APP"
           codesign --verify --verbose "$APP"

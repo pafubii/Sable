@@ -22,7 +22,7 @@ Grab the build for your system from the
 | Platform | File | How to run |
 | --- | --- | --- |
 | Windows 10 / 11 | `sable.exe` | A single file with no installer and no dependencies — just run it. |
-| Linux x86_64 | `sable-linux-x86_64.tar.gz` | Extract and run `./sable`. Needs a desktop with X11 or Wayland and OpenGL; file dialogs use `xdg-desktop-portal` (installed on stock GNOME, KDE, Xfce and most other desktops). A `sable.desktop` launcher is in the archive. |
+| Linux x86_64 | `sable-linux-x86_64.tar.gz` | Extract and run `./sable`. Needs a desktop with X11 or Wayland and OpenGL; file dialogs use `xdg-desktop-portal` (installed on stock GNOME, KDE, Xfce and most other desktops). A `sable.desktop` launcher and `sable.png` icon are in the archive. |
 | macOS 11+ (Apple Silicon and Intel) | `sable-macos-universal.zip` | Unzip and move `Sable.app` to Applications. The app is not notarised, so the first time right-click it and choose **Open** (or allow it under System Settings → Privacy & Security). |
 
 All three are built from the same source by GitHub Actions on each platform's
@@ -166,6 +166,7 @@ menus and tooltips show the Mac glyphs automatically.
 | `src/platform.rs` | Platform touches: title bar dark/light appearance (Windows DWM, macOS / Wayland window theme), window fit, Mac shortcut glyphs |
 | `packaging/` | Linux `.desktop` launcher and macOS `Info.plist` |
 | `.github/workflows/build.yml` | Builds Windows, Linux and macOS binaries on native runners and attaches them to tagged releases |
+| `assets/`, `tools/make_icon.py`, `build.rs` | App icon (`.png`, `.ico`, `.icns`) drawn by the script; `build.rs` embeds it in the Windows exe |
 | `src/doc.rs` | Document model: layers, blend modes, pixel-mask selections, labelled undo/redo history |
 | `src/ops.rs` | Pixel operations: brush, clone, dodge/burn, line, bucket, gradient, SDF shapes, text, stroke, transform |
 | `src/filters.rs` | Adjustments and filters (selection-aware), Levels, Curves, Hue/Saturation |
