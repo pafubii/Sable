@@ -519,54 +519,80 @@ impl Sable {
         ui.allocate_rect(rect, Sense::hover());
         ui.painter().hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1.0_f32, theme::line()));
         let inner = Rect::from_min_max(rect.min + vec2(16.0, 0.0), rect.max - vec2(16.0, 0.0));
-        let mut bar = ui.new_child(UiBuilder::new().max_rect(inner).layout(Layout::left_to_right(Align::Center)));
 
         let n = self.doc.frames.len();
         let active = self.doc.active_frame.min(n - 1);
         let mut act: Option<Act> = None;
         let mut select: Option<usize> = None;
+        // Scroll the active frame into view whenever the selection moved (new,
+        // duplicated or deleted frame, undo, stepping, playback), so the strip
+        // still shows the frame being edited in a long animation.
+        let follow_active = self.timeline_follow != Some(active);
+
+        // Fixed regions: transport on the left, close button pinned to the right
+        // edge, speed / onion / counter just left of it, and the frame strip in
+        // whatever space is left between them. Explicit rects stop the strip from
+        // pushing the close button off the end of the bar.
+        const LEFT_W: f32 = 96.0;
+        const CLOSE_W: f32 = 24.0;
+        const RIGHT_W: f32 = 272.0;
+        let close_rect = Rect::from_min_size(pos2(inner.right() - CLOSE_W, rect.top() + 9.0), vec2(CLOSE_W, CLOSE_W));
+        let right_rect = Rect::from_min_size(pos2(close_rect.left() - 10.0 - RIGHT_W, rect.top()), vec2(RIGHT_W, 78.0));
+        let strip_x = inner.left() + LEFT_W + 22.0;
+        let strip_rect = Rect::from_min_size(
+            pos2(strip_x, rect.top() + 8.0),
+            vec2((right_rect.left() - 12.0 - strip_x).max(60.0), 78.0),
+        );
+        let sep = |x: f32| {
+            ui.painter().vline(
+                x,
+                egui::Rangef::new(rect.top() + 28.0, rect.top() + 60.0),
+                Stroke::new(1.0_f32, theme::line()),
+            );
+        };
+        sep(inner.left() + LEFT_W + 8.0);
+        sep(right_rect.left() - 7.0);
 
         // Transport and frame actions.
-        bar.vertical(|ui| {
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                if icon_button(ui, Icon::StepBack, 28.0, false, &shortcut_label("Previous frame  (←)")).clicked() {
-                    act = Some(Act::PrevFrame);
-                }
-                let play_tip = if self.playing { "Pause playback  (Esc)".to_string() } else { format!("Play the animation at {} fps", self.doc.fps) };
-                if icon_button(ui, if self.playing { Icon::Pause } else { Icon::Play }, 32.0, self.playing, &play_tip).clicked() {
-                    act = Some(Act::TogglePlayback);
-                }
-                if icon_button(ui, Icon::StepForward, 28.0, false, &shortcut_label("Next frame  (→)")).clicked() {
-                    act = Some(Act::NextFrame);
-                }
-            });
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                if icon_button(ui, Icon::Plus, 26.0, false, "New empty frame after the current one").clicked() {
-                    act = Some(Act::NewFrame);
-                }
-                if icon_button(ui, Icon::Duplicate, 26.0, false, "Duplicate the current frame").clicked() {
-                    act = Some(Act::DupFrame);
-                }
-                if icon_button(ui, Icon::Trash, 26.0, false, "Delete the current frame").clicked() {
-                    act = Some(Act::DelFrame);
-                }
-            });
+        let mut left = ui.new_child(
+            UiBuilder::new()
+                .max_rect(Rect::from_min_size(pos2(inner.left(), rect.top()), vec2(LEFT_W, 78.0)))
+                .layout(Layout::top_down(Align::LEFT)),
+        );
+        left.add_space(10.0);
+        left.spacing_mut().item_spacing = vec2(4.0, 4.0);
+        left.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            if icon_button(ui, Icon::StepBack, 28.0, false, &shortcut_label("Previous frame  (,)")).clicked() {
+                act = Some(Act::PrevFrame);
+            }
+            let play_tip = if self.playing { "Pause playback  (Esc)".to_string() } else { format!("Play the animation at {} fps", self.doc.fps) };
+            if icon_button(ui, if self.playing { Icon::Pause } else { Icon::Play }, 32.0, self.playing, &play_tip).clicked() {
+                act = Some(Act::TogglePlayback);
+            }
+            if icon_button(ui, Icon::StepForward, 28.0, false, &shortcut_label("Next frame  (.)")).clicked() {
+                act = Some(Act::NextFrame);
+            }
         });
-        bar.add_space(4.0);
-        vsep(&mut bar);
-        bar.add_space(6.0);
+        left.add_space(4.0);
+        left.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            if icon_button(ui, Icon::Plus, 26.0, false, "New empty frame after the current one").clicked() {
+                act = Some(Act::NewFrame);
+            }
+            if icon_button(ui, Icon::Duplicate, 26.0, false, "Duplicate the current frame").clicked() {
+                act = Some(Act::DupFrame);
+            }
+            if icon_button(ui, Icon::Trash, 26.0, false, "Delete the current frame").clicked() {
+                act = Some(Act::DelFrame);
+            }
+        });
 
         // Frame thumbnails.
-        let right_w = 300.0;
-        let strip_w = (bar.available_width() - right_w).max(120.0);
-        let playing = self.playing;
-        bar.allocate_ui_with_layout(vec2(strip_w, 78.0), Layout::left_to_right(Align::Center), |ui| {
+        ui.scope_builder(UiBuilder::new().max_rect(strip_rect), |ui| {
             ScrollArea::horizontal()
                 .id_salt("timeline-scroll")
+                .max_width(strip_rect.width())
                 .auto_shrink([false, false])
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                 .show(ui, |ui| {
@@ -575,12 +601,31 @@ impl Sable {
                         for i in 0..n {
                             let is_active = i == active;
                             let (cell, resp) = ui.allocate_exact_size(vec2(84.0, 76.0), Sense::click());
-                            if playing && is_active {
+                            if follow_active && is_active {
                                 ui.scroll_to_rect(cell, Some(Align::Center));
                             }
                             let p = ui.painter();
                             let th = Rect::from_min_max(cell.min + vec2(4.0, 4.0), cell.max - vec2(4.0, 22.0));
-                            p.rect_filled(th, 8.0, theme::thumb_bg());
+                            // Light checker "paper" so transparent cels and dark or
+                            // white strokes all stay readable at thumbnail size.
+                            let (paper_a, paper_b) = theme::frame_thumb_paper();
+                            p.rect_filled(th, 8.0, paper_a);
+                            // Inset the checker a touch so its square cells stay inside the rounded paper.
+                            let chk = th.shrink(2.0);
+                            let cell_sz = 5.0;
+                            let cols = (chk.width() / cell_sz).ceil() as i32;
+                            let rows = (chk.height() / cell_sz).ceil() as i32;
+                            for cy in 0..rows {
+                                for cx in 0..cols {
+                                    if (cx + cy) % 2 == 0 {
+                                        let r = Rect::from_min_max(
+                                            pos2(chk.left() + cx as f32 * cell_sz, chk.top() + cy as f32 * cell_sz),
+                                            pos2(chk.left() + (cx + 1) as f32 * cell_sz, chk.top() + (cy + 1) as f32 * cell_sz),
+                                        );
+                                        p.rect_filled(r.intersect(chk), 0.0, paper_b);
+                                    }
+                                }
+                            }
                             if let Some((_, tex)) = self.frame_thumbs.get(i) {
                                 p.image(tex.id(), th, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
                             }
@@ -618,54 +663,46 @@ impl Sable {
                     });
                 });
         });
-
-        bar.add_space(2.0);
-        vsep(&mut bar);
-        bar.add_space(6.0);
+        self.timeline_follow = Some(active);
 
         // Speed, onion skin toggle and the frame counter.
         let mut fps = self.doc.fps;
         let mut fps_changed = false;
         let onion_on = self.onion;
-        // Fixed-width block so the close button after it always has room.
-        bar.allocate_ui_with_layout(vec2(right_w - 34.0, 78.0), Layout::top_down(Align::LEFT), |ui| {
-            ui.spacing_mut().slider_width = 108.0;
-            ui.add_space(12.0);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("FPS").size(11.0).color(theme::text_dim()));
-                if ui.add(Slider::new(&mut fps, 1..=MAX_FPS).show_value(false).trailing_fill(true)).changed() {
-                    fps_changed = true;
-                }
-                ui.add_sized(
-                    [26.0, 18.0],
-                    Label::new(RichText::new(format!("{fps}")).size(11.5).color(theme::text()).monospace()),
+        let mut right = ui.new_child(UiBuilder::new().max_rect(right_rect).layout(Layout::top_down(Align::LEFT)));
+        right.spacing_mut().slider_width = 104.0;
+        right.add_space(11.0);
+        right.horizontal(|ui| {
+            ui.label(RichText::new("FPS").size(11.0).color(theme::text_dim()));
+            if ui.add(Slider::new(&mut fps, 1..=MAX_FPS).show_value(false).trailing_fill(true)).changed() {
+                fps_changed = true;
+            }
+            ui.add_sized(
+                [24.0, 18.0],
+                Label::new(RichText::new(format!("{fps}")).size(11.5).color(theme::text()).monospace()),
+            );
+        });
+        right.add_space(6.0);
+        right.horizontal(|ui| {
+            if icon_button(ui, Icon::Onion, 28.0, onion_on, "Onion skin — show the previous and next frames faintly over the canvas").clicked() {
+                act = Some(Act::ToggleOnion);
+            }
+            ui.label(RichText::new("Onion").size(12.0).color(if onion_on { theme::white() } else { theme::text_dim() }));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(
+                    RichText::new(format!("Frame {} / {}", active + 1, n))
+                        .size(11.5)
+                        .color(theme::text_dim())
+                        .monospace(),
                 );
-            });
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                if icon_button(ui, Icon::Onion, 28.0, onion_on, "Onion skin — show the previous and next frames faintly over the canvas").clicked() {
-                    act = Some(Act::ToggleOnion);
-                }
-                ui.label(RichText::new("Onion").size(12.0).color(if onion_on { theme::white() } else { theme::text_dim() }));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(
-                        RichText::new(format!("Frame {} / {}", active + 1, n))
-                            .size(11.5)
-                            .color(theme::text_dim())
-                            .monospace(),
-                    );
-                });
             });
         });
 
         // Close button: tuck the whole timeline away for plain painting.
-        bar.add_space(2.0);
-        bar.vertical(|ui| {
-            ui.add_space(8.0);
-            if icon_button(ui, Icon::Close, 24.0, false, "Hide the timeline — bring it back with the Frames chip or View → Show Timeline").clicked() {
-                act = Some(Act::ToggleTimeline);
-            }
-        });
+        let mut closer = ui.new_child(UiBuilder::new().max_rect(close_rect).layout(Layout::top_down(Align::LEFT)));
+        if icon_button(&mut closer, Icon::Close, CLOSE_W, false, "Hide the timeline — bring it back with the Frames chip or View → Show Timeline").clicked() {
+            act = Some(Act::ToggleTimeline);
+        }
 
         if fps_changed {
             self.set_fps(fps);

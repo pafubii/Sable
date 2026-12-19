@@ -379,6 +379,12 @@ pub struct Sable {
     /// signature each texture was built from.
     pub frame_thumbs: Vec<(u64, TextureHandle)>,
     pub frame_thumb_sigs: Vec<u64>,
+    /// `thumbs_rev` value the active frame's thumbnail was last built at.
+    pub frame_thumbs_rev: u64,
+    /// Frame the timeline strip last scrolled to. When the active frame differs
+    /// (add, duplicate, delete, undo, step, playback) the strip scrolls to it;
+    /// otherwise the user's own scroll position is left alone.
+    pub timeline_follow: Option<usize>,
 
     // Canvas text rendering font
     pub font: Option<FontArc>,
@@ -448,6 +454,8 @@ impl Sable {
             built_thumbs_rev: 0,
             frame_thumbs: Vec::new(),
             frame_thumb_sigs: Vec::new(),
+            frame_thumbs_rev: 0,
+            timeline_follow: None,
             font: load_system_font(),
         };
         app.set_status("Welcome to Sable — lightweight, monochrome image editing.");
@@ -1406,6 +1414,8 @@ impl Sable {
         self.onion_built = 0;
         self.frame_thumbs.clear();
         self.frame_thumb_sigs.clear();
+        self.frame_thumbs_rev = 0;
+        self.timeline_follow = None;
         self.fit_mode = true;
         self.pan = Vec2::ZERO;
         self.zoom = 1.0;
@@ -1803,48 +1813,20 @@ impl Sable {
         }
     }
 
-    /// Keep one small composite thumbnail per timeline frame. A frame's
-    /// thumbnail is rebuilt only when its content signature changed.
+    /// Keep one small composite thumbnail per timeline frame.
     pub fn ensure_frame_thumbs(&mut self, ctx: &Context) {
-        let n = self.doc.frames.len();
-        // Slots are reused by index; a slot is redrawn when its frame id or
-        // content signature differs from what the texture currently shows.
-        self.frame_thumbs.truncate(n);
-        self.frame_thumb_sigs.truncate(n);
-        while self.frame_thumbs.len() < n {
-            let i = self.frame_thumbs.len();
-            let id = self.doc.frames[i].id;
-            let tex = ctx.load_texture(format!("sable-frame-{id}-{i}"), ColorImage::new([1, 1], Color32::TRANSPARENT), TextureOptions::LINEAR);
-            self.frame_thumbs.push((id, tex));
-            self.frame_thumb_sigs.push(0);
-        }
-        let (tw, th) = (100usize, 64usize);
-        for i in 0..n {
-            let sig = state_signature(self.doc.frame_state(i));
-            let same_frame = self.frame_thumbs[i].0 == self.doc.frames[i].id;
-            if same_frame && self.frame_thumb_sigs[i] == sig {
-                continue;
-            }
-            let flat = self.doc.frame_image(i);
-            let (w, h) = flat.dimensions();
-            let mut img = ColorImage::new([tw, th], Color32::TRANSPARENT);
-            if w > 0 && h > 0 {
-                let scale = (tw as f32 / w as f32).min(th as f32 / h as f32);
-                let rw = ((w as f32 * scale).round() as usize).clamp(1, tw);
-                let rh = ((h as f32 * scale).round() as usize).clamp(1, th);
-                let small = image::imageops::resize(&flat, rw as u32, rh as u32, image::imageops::FilterType::Triangle);
-                let ox = (tw - rw) / 2;
-                let oy = (th - rh) / 2;
-                for y in 0..rh {
-                    for x in 0..rw {
-                        let p = small.get_pixel(x as u32, y as u32).0;
-                        img.pixels[(oy + y) * tw + ox + x] = Color32::from_rgba_unmultiplied(p[0], p[1], p[2], p[3]);
-                    }
-                }
-            }
-            self.frame_thumbs[i].1.set(img, TextureOptions::LINEAR);
-            self.frame_thumbs[i].0 = self.doc.frames[i].id;
-            self.frame_thumb_sigs[i] = sig;
+        let changed = refresh_frame_thumbs(
+            &self.doc,
+            &mut self.frame_thumbs,
+            &mut self.frame_thumb_sigs,
+            self.thumbs_rev,
+            &mut self.frame_thumbs_rev,
+            ctx,
+        );
+        // The texture upload lands at the end of this frame, so ask for one more
+        // paint or the new thumbnail would not show until the next mouse move.
+        if changed {
+            ctx.request_repaint();
         }
     }
 
@@ -2354,6 +2336,80 @@ impl Sable {
     }
 }
 
+/// Timeline thumbnail size in pixels.
+const FRAME_THUMB_W: usize = 100;
+const FRAME_THUMB_H: usize = 64;
+
+/// Keep the per-frame timeline thumbnails in sync with the document.
+///
+/// Slots are reused by index. A slot is redrawn when its frame id changed, when
+/// its layer buffers changed identity (undo, image-wide ops, a fresh document),
+/// or — for the frame being edited — whenever `thumbs_rev` moved. The revision
+/// check matters because a stroke committed to a uniquely owned layer buffer
+/// mutates it in place, leaving `state_signature` unchanged.
+///
+/// Returns true when any texture was updated.
+fn refresh_frame_thumbs(
+    doc: &Document,
+    thumbs: &mut Vec<(u64, TextureHandle)>,
+    sigs: &mut Vec<u64>,
+    thumbs_rev: u64,
+    built_rev: &mut u64,
+    ctx: &Context,
+) -> bool {
+    let n = doc.frames.len();
+    thumbs.truncate(n);
+    sigs.truncate(n);
+    while thumbs.len() < n {
+        let i = thumbs.len();
+        let id = doc.frames[i].id;
+        let tex = ctx.load_texture(format!("sable-frame-slot-{i}"), ColorImage::new([1, 1], Color32::TRANSPARENT), TextureOptions::LINEAR);
+        thumbs.push((id, tex));
+        sigs.push(0);
+    }
+    let active_dirty = *built_rev != thumbs_rev;
+    let active = doc.active_frame;
+    let mut changed = false;
+    for i in 0..n {
+        let sig = state_signature(doc.frame_state(i));
+        let same_frame = thumbs[i].0 == doc.frames[i].id;
+        let stale = !same_frame || sigs[i] != sig || (active_dirty && i == active);
+        if !stale {
+            continue;
+        }
+        let flat = doc.frame_image(i);
+        let img = frame_thumb_image(&flat, FRAME_THUMB_W, FRAME_THUMB_H);
+        thumbs[i].1.set(img, TextureOptions::LINEAR);
+        thumbs[i].0 = doc.frames[i].id;
+        sigs[i] = sig;
+        changed = true;
+    }
+    *built_rev = thumbs_rev;
+    changed
+}
+
+/// Small letterboxed copy of a flattened frame for the timeline strip.
+fn frame_thumb_image(flat: &RgbaImage, tw: usize, th: usize) -> ColorImage {
+    let (w, h) = flat.dimensions();
+    let mut img = ColorImage::new([tw, th], Color32::TRANSPARENT);
+    if w == 0 || h == 0 {
+        return img;
+    }
+    let scale = (tw as f32 / w as f32).min(th as f32 / h as f32);
+    let rw = ((w as f32 * scale).round() as usize).clamp(1, tw);
+    let rh = ((h as f32 * scale).round() as usize).clamp(1, th);
+    let small = image::imageops::resize(flat, rw as u32, rh as u32, image::imageops::FilterType::Triangle);
+    let ox = (tw - rw) / 2;
+    let oy = (th - rh) / 2;
+    for y in 0..rh {
+        for x in 0..rw {
+            let p = small.get_pixel(x as u32, y as u32).0;
+            img.pixels[(oy + y) * tw + ox + x] = Color32::from_rgba_unmultiplied(p[0], p[1], p[2], p[3]);
+        }
+    }
+    img
+}
+
 /// Cheap content fingerprint of a frame state: pixel buffers are shared copy-on-write,
 /// so an untouched layer keeps its pointer while an edited (or undone) one changes it.
 fn state_signature(st: &DocState) -> u64 {
@@ -2423,6 +2479,114 @@ fn _keep(_: Rgba<u8>) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frame_thumbnail_shows_the_composited_drawing() {
+        // A big white canvas with a wide black bar across the middle: the small
+        // timeline thumbnail must carry that bar, not come out blank.
+        let mut doc = Document::blank(1280, 800, false);
+        {
+            let layer = &mut doc.state.layers[0];
+            let px = Arc::make_mut(&mut layer.pixels);
+            for y in 380..420 {
+                for x in 200..1080 {
+                    px.put_pixel(x, y, Rgba([11, 11, 13, 255]));
+                }
+            }
+        }
+        let flat = doc.frame_image(0);
+        assert_eq!(flat.get_pixel(640, 400).0, [11, 11, 13, 255], "composite has the bar");
+        let img = frame_thumb_image(&flat, FRAME_THUMB_W, FRAME_THUMB_H);
+        assert_eq!(img.size, [FRAME_THUMB_W, FRAME_THUMB_H]);
+        // Bar centre in the thumbnail: x 640/1280*100 = 50, y ~ 400/800*62.5 = 31.
+        let p = img.pixels[31 * FRAME_THUMB_W + 50];
+        assert!(p.r() < 100 && p.g() < 100, "thumbnail centre should be dark, got {p:?}");
+        // Corners stay the white background.
+        let corner = img.pixels[8 * FRAME_THUMB_W + 10];
+        assert!(corner.r() > 200 && corner.g() > 200, "corner should be white, got {corner:?}");
+    }
+
+    #[test]
+    fn frame_thumbnail_refreshes_when_pixels_change_in_place() {
+        // Regression test for the "thumbnail only shows the first dab" bug:
+        // once a layer buffer is uniquely owned, painting mutates it in place,
+        // so its address (and state_signature) stays the same across strokes.
+        let ctx = egui::Context::default();
+        let mut doc = Document::blank(128, 128, false);
+        let mut thumbs: Vec<(u64, TextureHandle)> = Vec::new();
+        let mut sigs: Vec<u64> = Vec::new();
+        let mut built_rev = 0u64;
+        let mut rev = 1u64;
+
+        // Drain pending texture deltas for the thumbnail's texture id.
+        fn uploaded(ctx: &egui::Context, id: egui::TextureId) -> Option<ColorImage> {
+            let tm = ctx.tex_manager();
+            let mut mgr = tm.write();
+            let delta = mgr.take_delta();
+            let mut found = None;
+            for (tid, d) in delta.set {
+                if tid == id {
+                    if let egui::epaint::ImageData::Color(img) = d.image {
+                        found = Some((*img).clone());
+                    }
+                }
+            }
+            found
+        }
+
+        assert!(refresh_frame_thumbs(&doc, &mut thumbs, &mut sigs, rev, &mut built_rev, &ctx));
+        let id = thumbs[0].1.id();
+        let first = uploaded(&ctx, id).expect("thumbnail uploaded on first build");
+        assert_eq!(first.size, [FRAME_THUMB_W, FRAME_THUMB_H]);
+        // Nothing changed: a second pass must not upload anything.
+        assert!(!refresh_frame_thumbs(&doc, &mut thumbs, &mut sigs, rev, &mut built_rev, &ctx));
+        assert!(uploaded(&ctx, id).is_none(), "idle pass must not re-upload");
+
+        let paint_bar = |doc: &mut Document, y0: u32, y1: u32| {
+            let px = Arc::make_mut(&mut doc.state.layers[0].pixels);
+            for y in y0..y1 {
+                for x in 8..120 {
+                    px.put_pixel(x, y, Rgba([11, 11, 13, 255]));
+                }
+            }
+        };
+
+        // First stroke: the buffer is still shared with the frame slot, so
+        // make_mut clones it and the pointer changes.
+        paint_bar(&mut doc, 12, 20);
+        rev += 1;
+        assert!(refresh_frame_thumbs(&doc, &mut thumbs, &mut sigs, rev, &mut built_rev, &ctx));
+        let img = uploaded(&ctx, id).expect("thumbnail re-uploaded after first stroke");
+        let ty = ((16.0 / 128.0) * FRAME_THUMB_H as f32) as usize;
+        assert!(img.pixels[ty * FRAME_THUMB_W + 50].r() < 100, "first bar visible in thumbnail");
+
+        // Second stroke: the buffer is now uniquely owned and mutated in place.
+        let ptr_before = Arc::as_ptr(&doc.state.layers[0].pixels);
+        let sig_before = state_signature(doc.frame_state(0));
+        paint_bar(&mut doc, 90, 98);
+        rev += 1;
+        assert_eq!(Arc::as_ptr(&doc.state.layers[0].pixels), ptr_before, "buffer mutated in place");
+        assert_eq!(state_signature(doc.frame_state(0)), sig_before, "signature alone cannot see the change");
+        assert!(refresh_frame_thumbs(&doc, &mut thumbs, &mut sigs, rev, &mut built_rev, &ctx));
+        let img = uploaded(&ctx, id).expect("thumbnail re-uploaded after in-place edit");
+        let ty2 = ((94.0 / 128.0) * FRAME_THUMB_H as f32) as usize;
+        assert!(img.pixels[ty2 * FRAME_THUMB_W + 50].r() < 100, "second bar visible in thumbnail");
+        // The first bar is still there (the new upload is the whole composite, not just the change).
+        assert!(img.pixels[ty * FRAME_THUMB_W + 50].r() < 100, "first bar still visible");
+        // A further idle pass uploads nothing.
+        assert!(!refresh_frame_thumbs(&doc, &mut thumbs, &mut sigs, rev, &mut built_rev, &ctx));
+        assert!(uploaded(&ctx, id).is_none());
+    }
+
+    #[test]
+    fn frame_thumbnail_letterboxes_other_aspects() {
+        let flat = RgbaImage::from_pixel(200, 100, Rgba([255, 255, 255, 255]));
+        let img = frame_thumb_image(&flat, FRAME_THUMB_W, FRAME_THUMB_H);
+        // 200x100 fits as 100x50, centred vertically: rows 0..7 and 57..64 are empty.
+        assert_eq!(img.pixels[0].a(), 0);
+        assert_eq!(img.pixels[FRAME_THUMB_W * 32 + 50].a(), 255);
+        assert_eq!(img.pixels[FRAME_THUMB_W * 63 + 50].a(), 0);
+    }
 
     fn rect(x0: f32, y0: f32, x1: f32, y1: f32) -> Selection {
         Selection::rect(x0, y0, x1, y1, 20, 20).unwrap()

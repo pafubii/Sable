@@ -213,6 +213,12 @@ pub fn checker_b() -> Color32 {
 pub fn thumb_bg() -> Color32 {
     pal().thumb_bg
 }
+/// Light "paper" checker behind timeline frame thumbnails. It is deliberately
+/// the same in both appearances: a transparent cel usually holds dark strokes,
+/// and those would vanish on the dark checker used for the canvas.
+pub fn frame_thumb_paper() -> (Color32, Color32) {
+    (Color32::from_rgb(0xC9, 0xC9, 0xCE), Color32::from_rgb(0xE6, 0xE6, 0xEA))
+}
 pub fn primary_disabled() -> Color32 {
     pal().primary_disabled
 }
