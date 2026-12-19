@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use eframe::egui::{
-    self, Align, Color32, Context, CursorIcon, Frame, Key, Layout, Margin, Modifiers, PointerButton, Pos2, Rect,
+    self, Align, Color32, Context, CursorIcon, Frame, Key, Layout, Margin, Modifiers, Pos2, Rect,
     Sense, Shape, Stroke, StrokeKind, TopBottomPanel, CentralPanel, SidePanel, RichText, Vec2, ViewportCommand, pos2, vec2,
 };
 
@@ -22,7 +22,6 @@ impl eframe::App for Sable {
         }
         self.before_frame(ctx);
         self.handle_close_request(ctx);
-        self.handle_window_edges(ctx);
         self.handle_shortcuts(ctx);
         self.ensure_cache(ctx);
         self.ensure_thumbs(ctx);
@@ -85,58 +84,6 @@ impl Sable {
                     self.exit_allowed = true;
                     ctx.send_viewport_cmd(ViewportCommand::Close);
                 }
-            }
-        }
-    }
-
-    /// Undecorated windows need their own resize grips along the outer edges.
-    fn handle_window_edges(&mut self, ctx: &Context) {
-        if self.dialog.is_some() {
-            return;
-        }
-        let screen = ctx.screen_rect();
-        let Some(p) = ctx.pointer_hover_pos() else { return };
-        let e = 5.0;
-        let c = 14.0;
-        let l = p.x <= screen.left() + e;
-        let r = p.x >= screen.right() - e;
-        let t = p.y <= screen.top() + e;
-        let b = p.y >= screen.bottom() - e;
-        let cl = p.x <= screen.left() + c;
-        let cr = p.x >= screen.right() - c;
-        let ct = p.y <= screen.top() + c;
-        let cb = p.y >= screen.bottom() - c;
-        let dir = if (cl || cr) && (ct || cb) {
-            if cl && ct {
-                Some(egui::viewport::ResizeDirection::NorthWest)
-            } else if cr && ct {
-                Some(egui::viewport::ResizeDirection::NorthEast)
-            } else if cl && cb {
-                Some(egui::viewport::ResizeDirection::SouthWest)
-            } else {
-                Some(egui::viewport::ResizeDirection::SouthEast)
-            }
-        } else if l {
-            Some(egui::viewport::ResizeDirection::West)
-        } else if r {
-            Some(egui::viewport::ResizeDirection::East)
-        } else if t {
-            Some(egui::viewport::ResizeDirection::North)
-        } else if b {
-            Some(egui::viewport::ResizeDirection::South)
-        } else {
-            None
-        };
-        if let Some(dir) = dir {
-            use egui::viewport::ResizeDirection as D;
-            ctx.set_cursor_icon(match dir {
-                D::North | D::South => CursorIcon::ResizeVertical,
-                D::East | D::West => CursorIcon::ResizeHorizontal,
-                D::NorthEast | D::SouthWest => CursorIcon::ResizeNeSw,
-                _ => CursorIcon::ResizeNwSe,
-            });
-            if ctx.input(|i| i.pointer.button_pressed(PointerButton::Primary)) {
-                ctx.send_viewport_cmd(ViewportCommand::BeginResize(dir));
             }
         }
     }
@@ -229,6 +176,26 @@ impl Sable {
             self.pan = Vec2::ZERO;
             return;
         }
+        if consume(cmd, Key::T) {
+            self.open_transform_dialog();
+            return;
+        }
+        if consume(cs, Key::N) {
+            self.add_layer();
+            return;
+        }
+        if consume(cs, Key::Delete) || consume(ca, Key::D) {
+            self.fill_selected(self.fg, "Fill");
+            return;
+        }
+        if consume(cs, Key::Backspace) || consume(ca, Key::Backspace) {
+            self.fill_selected(self.bg, "Fill");
+            return;
+        }
+        if consume(cs, Key::Enter) {
+            self.stroke_default();
+            return;
+        }
         if consume(none, Key::Delete) || consume(none, Key::Backspace) {
             self.clear_selected("Clear");
             return;
@@ -267,6 +234,9 @@ impl Sable {
         }
         if consume(none, Key::M) {
             self.tool = if shift && self.tool == Tool::RectSelect { Tool::EllipseSelect } else { Tool::RectSelect };
+            return;
+        }
+        if pick(Key::L, Tool::Lasso, self) || pick(Key::W, Tool::MagicWand, self) || pick(Key::S, Tool::CloneStamp, self) || pick(Key::O, Tool::DodgeBurn, self) {
             return;
         }
         if pick(Key::B, Tool::Brush, self) || pick(Key::E, Tool::Eraser, self) || pick(Key::K, Tool::Bucket, self) || pick(Key::G, Tool::Gradient, self) || pick(Key::T, Tool::Text, self) || pick(Key::I, Tool::Eyedropper, self) || pick(Key::H, Tool::Hand, self) || pick(Key::Z, Tool::Zoom, self) {
@@ -326,69 +296,12 @@ impl Sable {
         ui.allocate_rect(rect, Sense::hover());
         ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0_f32, LINE));
 
-        // Monochrome traffic lights: close, minimize, maximize.
-        let mut x = rect.left() + 20.0;
-        for (i, _) in [0, 1, 2].iter().enumerate() {
-            let center = pos2(x + 6.5, rect.center().y);
-            let hit = Rect::from_center_size(center, vec2(20.0, 20.0));
-            let resp = ui.interact(hit, ui.id().with(("traffic", i)), Sense::click());
-            let hovered = resp.hovered();
-            let fill = if hovered { Color32::from_gray(0xD0) } else { Color32::from_gray(0x4C) };
-            ui.painter().circle_filled(center, 6.5, fill);
-            if hovered {
-                let g = Stroke::new(1.4_f32, Color32::from_gray(0x18));
-                match i {
-                    0 => {
-                        ui.painter().line_segment([center + vec2(-2.6, -2.6), center + vec2(2.6, 2.6)], g);
-                        ui.painter().line_segment([center + vec2(2.6, -2.6), center + vec2(-2.6, 2.6)], g);
-                    }
-                    1 => {
-                        ui.painter().line_segment([center + vec2(-3.0, 0.0), center + vec2(3.0, 0.0)], g);
-                    }
-                    _ => {
-                        ui.painter().line_segment([center + vec2(-2.8, -2.8), center + vec2(2.8, 2.8)], g);
-                        ui.painter().line_segment([center + vec2(2.8, -2.8), center + vec2(-2.8, 2.8)], g);
-                    }
-                }
-            }
-            if resp.clicked() {
-                match i {
-                    0 => {
-                        ui.ctx().send_viewport_cmd(ViewportCommand::Close);
-                    }
-                    1 => {
-                        ui.ctx().send_viewport_cmd(ViewportCommand::Minimized(true));
-                    }
-                    _ => {
-                        let max = ui.input(|inp| inp.viewport().maximized.unwrap_or(false));
-                        ui.ctx().send_viewport_cmd(ViewportCommand::Maximized(!max));
-                    }
-                }
-            }
-            x += 19.0;
-        }
-
-        // Window drag region (the empty middle band between menus and actions).
-        let drag_rect = Rect::from_min_max(
-            pos2(rect.left() + 430.0, rect.top()),
-            pos2(rect.right() - 330.0, rect.bottom()),
-        );
-        if drag_rect.width() > 40.0 {
-            let dresp = ui.interact(drag_rect, ui.id().with("title-drag"), Sense::click_and_drag());
-            if dresp.drag_started_by(PointerButton::Primary) {
-                ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
-            }
-            if dresp.double_clicked() {
-                let max = ui.input(|inp| inp.viewport().maximized.unwrap_or(false));
-                ui.ctx().send_viewport_cmd(ViewportCommand::Maximized(!max));
-            }
-        }
-
-        // Left cluster: logo, name, menus.
+        // Left cluster: logo, name, menus. The window controls are the native
+        // Windows title-bar buttons now, so the menus start right at the edge.
         let mut left = ui.new_child(
             egui::UiBuilder::new().max_rect(rect).layout(Layout::left_to_right(Align::Center)),
         );
-        left.add_space(92.0);
+        left.add_space(14.0);
         let (mark_rect, _) = left.allocate_exact_size(vec2(24.0, 24.0), Sense::hover());
         left.painter().rect_filled(mark_rect, 7.0, WHITE);
         paint_icon(left.painter(), mark_rect.shrink(4.5), Icon::Brush, BLACK, 1.7);
@@ -400,6 +313,7 @@ impl Sable {
             (MenuId::Edit, "Edit"),
             (MenuId::Image, "Image"),
             (MenuId::Layer, "Layer"),
+            (MenuId::Filter, "Filter"),
             (MenuId::View, "View"),
         ] {
             self.menu_chip(&mut left, id, label);
@@ -536,12 +450,26 @@ impl Sable {
             let space = ui.input(|i| i.key_down(Key::Space));
             if hovered && self.drag.is_none() && self.dialog.is_none() && !space {
                 if let Some(p) = ui.input(|i| i.pointer.hover_pos()) {
-                    if matches!(self.tool, Tool::Brush | Tool::Eraser) && img.contains(p) {
+                    let paints = matches!(self.tool, Tool::Brush | Tool::Eraser | Tool::CloneStamp | Tool::DodgeBurn);
+                    if paints && img.contains(p) {
                         let r = (self.brush_size * 0.5 * self.zoom).max(1.5);
                         painter.circle_stroke(p, r + 1.0, Stroke::new(1.6_f32, Color32::from_black_alpha(130)));
                         painter.circle_stroke(p, r, Stroke::new(1.2_f32, Color32::from_white_alpha(220)));
                         if self.tool == Tool::Brush {
                             painter.circle_filled(p, 1.4, Color32::from_white_alpha(200));
+                        }
+                        if self.tool == Tool::CloneStamp {
+                            // Crosshair at the current clone source point.
+                            let alt = ui.input(|i| i.modifiers.alt);
+                            let doc = self.screen_to_doc_unclamped(p);
+                            if let Some(src) = self.clone_src {
+                                let off = if alt { doc } else { (src.0 - doc.0, src.1 - doc.1) };
+                                let sp = img.min + vec2((doc.0 + off.0) * self.zoom, (doc.1 + off.1) * self.zoom);
+                                let col = Color32::from_white_alpha(210);
+                                painter.circle_stroke(sp, 5.0, Stroke::new(1.3_f32, Color32::from_black_alpha(150)));
+                                painter.line_segment([sp - vec2(8.0, 0.0), sp + vec2(8.0, 0.0)], Stroke::new(1.2_f32, col));
+                                painter.line_segment([sp - vec2(0.0, 8.0), sp + vec2(0.0, 8.0)], Stroke::new(1.2_f32, col));
+                            }
                         }
                     }
                 }
@@ -554,11 +482,9 @@ impl Sable {
                 } else {
                     match self.tool {
                         Tool::Move => CursorIcon::Move,
-                        Tool::RectSelect | Tool::EllipseSelect | Tool::Line | Tool::Rect | Tool::Ellipse => CursorIcon::Crosshair,
-                        Tool::Brush | Tool::Eraser => CursorIcon::Crosshair,
-                        Tool::Bucket | Tool::Gradient | Tool::Text | Tool::Eyedropper => CursorIcon::Crosshair,
-                        Tool::Zoom => CursorIcon::ZoomIn,
                         Tool::Hand => CursorIcon::Grab,
+                        Tool::Zoom => CursorIcon::ZoomIn,
+                        _ => CursorIcon::Crosshair,
                     }
                 };
                 ui.ctx().set_cursor_icon(cursor);
@@ -574,24 +500,44 @@ impl Sable {
     fn paint_drag_preview(&self, painter: &egui::Painter, img: Rect) {
         let to_screen = |p: (f32, f32)| img.min + vec2(p.0, p.1) * self.zoom;
         match &self.drag {
-            Some(Drag::Select { shape, start, current }) => {
-                let sel = Selection::from_drag(*shape, *start, *current, self.doc.state.width, self.doc.state.height);
-                if !sel.is_tiny() {
-                    let a = to_screen((sel.x0, sel.y0));
-                    let b = to_screen((sel.x1, sel.y1));
-                    let r = Rect::from_min_max(a, b);
-                    let under = Stroke::new(2.6_f32, Color32::from_black_alpha(120));
-                    let over = Stroke::new(1.4_f32, WHITE);
-                    match shape {
-                        SelShape::Rect => {
-                            painter.rect_stroke(r, 0.0, under, StrokeKind::Middle);
-                            painter.rect_stroke(r, 0.0, over, StrokeKind::Middle);
-                        }
-                        SelShape::Ellipse => {
-                            let c = r.center();
-                            let rad = r.size() * 0.5;
-                            painter.add(Shape::ellipse_stroke(c, rad, under));
-                            painter.add(Shape::ellipse_stroke(c, rad, over));
+            Some(Drag::Select { shape, start, current, .. }) => {
+                let (w, h) = (self.doc.state.width, self.doc.state.height);
+                let (a, b) = (to_screen(*start), to_screen(*current));
+                let r = Rect::from_two_pos(a, b);
+                let under = Stroke::new(2.6_f32, Color32::from_black_alpha(120));
+                let over = Stroke::new(1.4_f32, WHITE);
+                match shape {
+                    SelShape::Rect => {
+                        painter.rect_stroke(r, 0.0, under, StrokeKind::Middle);
+                        painter.rect_stroke(r, 0.0, over, StrokeKind::Middle);
+                    }
+                    SelShape::Ellipse => {
+                        let c = r.center();
+                        let rad = r.size() * 0.5;
+                        painter.add(Shape::ellipse_stroke(c, rad, under));
+                        painter.add(Shape::ellipse_stroke(c, rad, over));
+                    }
+                }
+                let _ = (w, h);
+            }
+            Some(Drag::Lasso { points, mode }) => {
+                if points.len() >= 2 {
+                    let pts: Vec<Pos2> = points.iter().map(|p| to_screen(*p)).collect();
+                    let col = if *mode == 2 { Color32::from_gray(0xB8) } else { WHITE };
+                    painter.add(Shape::line(pts.clone(), Stroke::new(2.6_f32, Color32::from_black_alpha(120))));
+                    painter.add(Shape::line(pts.clone(), Stroke::new(1.4_f32, col)));
+                    let first = pts[0];
+                    let last = *pts.last().unwrap();
+                    // Dashed rubber band back to the starting point.
+                    let d = last - first;
+                    let len = d.length();
+                    if len > 2.0 {
+                        let dir = d / len;
+                        let n = (len / 7.0) as i32;
+                        for k in (0..n).step_by(2) {
+                            let s = first + dir * (k as f32 * 7.0);
+                            let e = first + dir * ((k as f32 + 1.0) * 7.0).min(len);
+                            painter.line_segment([s, e], Stroke::new(1.3_f32, Color32::from_white_alpha(190)));
                         }
                     }
                 }
@@ -640,36 +586,26 @@ fn sel_screen(img: Rect, x: f32, y: f32, zoom: f32) -> Pos2 {
 }
 
 fn paint_selection(painter: &egui::Painter, img: Rect, zoom: f32, sel: &Selection, phase: f32, handles: bool) {
-    let a = sel_screen(img, sel.x0, sel.y0, zoom);
-    let b = sel_screen(img, sel.x1, sel.y1, zoom);
-    let rect = Rect::from_min_max(a, b);
+    let b = sel.bounds();
+    let rect = Rect::from_min_max(sel_screen(img, b.x0 as f32, b.y0 as f32, zoom), sel_screen(img, b.x1 as f32, b.y1 as f32, zoom));
     let under = Stroke::new(2.4_f32, Color32::from_black_alpha(110));
-    match sel.shape {
-        SelShape::Rect => {
-            painter.rect_stroke(rect, 0.0, under, StrokeKind::Middle);
-            panels::ants_path(
-                painter,
-                &[rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom()],
-                phase,
-                true,
-            );
-        }
-        SelShape::Ellipse => {
-            let c = rect.center();
-            let r = rect.size() * 0.5;
-            let pts: Vec<Pos2> = (0..=72)
-                .map(|i| {
-                    let t = i as f32 / 72.0 * std::f32::consts::TAU;
-                    pos2(c.x + t.cos() * r.x, c.y + t.sin() * r.y)
-                })
-                .collect();
-            painter.add(Shape::line(pts.clone(), under));
-            panels::ants_path(painter, &pts, phase, true);
-        }
+    let segs = sel.outline();
+    let clip = painter.with_clip_rect(img.expand(1.0));
+    // Dark under-stroke first so the ants stay visible on both light and dark pixels.
+    for s in segs {
+        let a = img.min + vec2(s[0].0, s[0].1) * zoom;
+        let c = img.min + vec2(s[1].0, s[1].1) * zoom;
+        clip.line_segment([a, c], under);
     }
-    if handles && !sel.inverted {
-        let pts: Vec<Pos2> = match sel.shape {
-            SelShape::Rect if rect.width() > 26.0 && rect.height() > 26.0 => vec![
+    for s in segs {
+        let a = img.min + vec2(s[0].0, s[0].1) * zoom;
+        let c = img.min + vec2(s[1].0, s[1].1) * zoom;
+        panels::ants_line(&clip, a, c, phase);
+    }
+    if handles && !sel.is_full() && rect.width() > 20.0 && rect.height() > 20.0 && segs.len() <= 8 {
+        // Simple rectangular / elliptical selections get resize-style handles.
+        let pts = if segs.len() <= 4 {
+            vec![
                 rect.left_top(),
                 rect.center_top(),
                 rect.right_top(),
@@ -678,14 +614,14 @@ fn paint_selection(painter: &egui::Painter, img: Rect, zoom: f32, sel: &Selectio
                 rect.center_bottom(),
                 rect.left_bottom(),
                 rect.left_center(),
-            ],
-            SelShape::Ellipse => vec![
+            ]
+        } else {
+            vec![
                 pos2(rect.center().x, rect.top()),
                 pos2(rect.right(), rect.center().y),
                 pos2(rect.center().x, rect.bottom()),
                 pos2(rect.left(), rect.center().y),
-            ],
-            _ => vec![],
+            ]
         };
         let hs = 7.0;
         for p in pts {
@@ -693,16 +629,5 @@ fn paint_selection(painter: &egui::Painter, img: Rect, zoom: f32, sel: &Selectio
             painter.rect_filled(r, 2.5, WHITE);
             painter.rect_stroke(r, 2.5, Stroke::new(1.0_f32, Color32::from_black_alpha(170)), StrokeKind::Outside);
         }
-    }
-    if sel.inverted {
-        let w = img.width() / zoom.max(1e-6);
-        let h = img.height() / zoom.max(1e-6);
-        let img_sel = Rect::from_min_max(sel_screen(img, 0.0, 0.0, zoom), sel_screen(img, w, h, zoom));
-        panels::ants_path(
-            painter,
-            &[img_sel.left_top(), img_sel.right_top(), img_sel.right_bottom(), img_sel.left_bottom()],
-            phase + 5.0,
-            true,
-        );
     }
 }

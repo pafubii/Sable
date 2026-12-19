@@ -30,11 +30,17 @@ pub fn apply_with_selection(kind: &FilterKind, px: &mut RgbaImage, sel: Option<&
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum FilterKind {
     Desaturate,
     Invert,
+    AutoContrast,
+    Emboss,
+    FindEdges,
     BrightnessContrast { brightness: f32, contrast: f32 },
+    Levels { in_black: f32, gamma: f32, in_white: f32, out_black: f32, out_white: f32 },
+    Curves { points: Vec<(f32, f32)> },
+    HueSaturation { hue: f32, saturation: f32, lightness: f32 },
     Blur { radius: f32 },
     Sharpen { amount: f32 },
     Noise { amount: f32 },
@@ -47,6 +53,18 @@ pub enum FilterKind {
 impl FilterKind {
     pub fn brightness_contrast() -> Self {
         FilterKind::BrightnessContrast { brightness: 0.0, contrast: 0.0 }
+    }
+
+    pub fn levels() -> Self {
+        FilterKind::Levels { in_black: 0.0, gamma: 1.0, in_white: 255.0, out_black: 0.0, out_white: 255.0 }
+    }
+
+    pub fn curves() -> Self {
+        FilterKind::Curves { points: vec![(0.0, 0.0), (255.0, 255.0)] }
+    }
+
+    pub fn hue_saturation() -> Self {
+        FilterKind::HueSaturation { hue: 0.0, saturation: 0.0, lightness: 0.0 }
     }
 
     pub fn blur() -> Self {
@@ -81,7 +99,13 @@ impl FilterKind {
         match self {
             FilterKind::Desaturate => "Desaturate",
             FilterKind::Invert => "Invert",
+            FilterKind::AutoContrast => "Auto Contrast",
+            FilterKind::Emboss => "Emboss",
+            FilterKind::FindEdges => "Find Edges",
             FilterKind::BrightnessContrast { .. } => "Brightness & Contrast",
+            FilterKind::Levels { .. } => "Levels",
+            FilterKind::Curves { .. } => "Curves",
+            FilterKind::HueSaturation { .. } => "Hue / Saturation",
             FilterKind::Blur { .. } => "Gaussian Blur",
             FilterKind::Sharpen { .. } => "Unsharp Mask (Sharpen)",
             FilterKind::Noise { .. } => "Add Noise",
@@ -241,8 +265,234 @@ impl FilterKind {
                     }
                 }
             }
+            FilterKind::AutoContrast => {
+                let mut lo = 255u8;
+                let mut hi = 0u8;
+                for p in px.pixels() {
+                    if p.0[3] == 0 {
+                        continue;
+                    }
+                    let l = luma(p.0[0], p.0[1], p.0[2]);
+                    lo = lo.min(l);
+                    hi = hi.max(l);
+                }
+                if hi <= lo {
+                    return;
+                }
+                let span = (hi - lo) as f32;
+                let lut: [u8; 256] = std::array::from_fn(|i| {
+                    (((i as f32 - lo as f32) / span).clamp(0.0, 1.0) * 255.0).round() as u8
+                });
+                for p in px.pixels_mut() {
+                    for ch in 0..3 {
+                        p.0[ch] = lut[p.0[ch] as usize];
+                    }
+                }
+            }
+            FilterKind::Levels { in_black, gamma, in_white, out_black, out_white } => {
+                let ib = in_black.clamp(0.0, 254.0);
+                let iw = in_white.clamp(ib + 1.0, 255.0);
+                let g = gamma.clamp(0.05, 10.0);
+                let ob = out_black.clamp(0.0, 255.0);
+                let ow = out_white.clamp(0.0, 255.0);
+                let lut: [u8; 256] = std::array::from_fn(|i| {
+                    let t = ((i as f32 - ib) / (iw - ib)).clamp(0.0, 1.0);
+                    let v = ob + (ow - ob) * t.powf(1.0 / g);
+                    v.round().clamp(0.0, 255.0) as u8
+                });
+                for p in px.pixels_mut() {
+                    for ch in 0..3 {
+                        p.0[ch] = lut[p.0[ch] as usize];
+                    }
+                }
+            }
+            FilterKind::Curves { ref points } => {
+                let lut = curve_lut(points);
+                for p in px.pixels_mut() {
+                    for ch in 0..3 {
+                        p.0[ch] = lut[p.0[ch] as usize];
+                    }
+                }
+            }
+            FilterKind::HueSaturation { hue, saturation, lightness } => {
+                let sat_f = 1.0 + saturation.clamp(-100.0, 100.0) / 100.0;
+                let light = lightness.clamp(-100.0, 100.0) / 100.0;
+                for p in px.pixels_mut() {
+                    if p.0[3] == 0 {
+                        continue;
+                    }
+                    let (mut h, mut s, mut l) = rgb_to_hsl(p.0[0], p.0[1], p.0[2]);
+                    h = (h + hue).rem_euclid(360.0);
+                    s = (s * sat_f).clamp(0.0, 1.0);
+                    l = if light >= 0.0 { l + (1.0 - l) * light } else { l * (1.0 + light) };
+                    let (r, g, b) = hsl_to_rgb(h, s, l.clamp(0.0, 1.0));
+                    p.0[0] = to_u8(r);
+                    p.0[1] = to_u8(g);
+                    p.0[2] = to_u8(b);
+                }
+            }
+            FilterKind::Emboss => {
+                let src: Vec<u8> = px.pixels().map(|p| luma(p.0[0], p.0[1], p.0[2])).collect();
+                let mut out = vec![0u8; w * h];
+                for y in 0..h {
+                    for x in 0..w {
+                        let xm = x.saturating_sub(1);
+                        let ym = y.saturating_sub(1);
+                        let xp = (x + 1).min(w - 1);
+                        let yp = (y + 1).min(h - 1);
+                        let a = src[ym * w + xm] as f32;
+                        let b = src[yp * w + xp] as f32;
+                        out[y * w + x] = (128.0 + (a - b) * 1.6).clamp(0.0, 255.0).round() as u8;
+                    }
+                }
+                for (i, p) in px.pixels_mut().enumerate() {
+                    let v = out[i];
+                    p.0[0] = v;
+                    p.0[1] = v;
+                    p.0[2] = v;
+                }
+            }
+            FilterKind::FindEdges => {
+                let src: Vec<f32> = px.pixels().map(|p| luma(p.0[0], p.0[1], p.0[2]) as f32).collect();
+                let mut out = vec![255u8; w * h];
+                let at = |x: isize, y: isize| -> f32 {
+                    let cx = x.clamp(0, w as isize - 1) as usize;
+                    let cy = y.clamp(0, h as isize - 1) as usize;
+                    src[cy * w + cx]
+                };
+                for y in 0..h {
+                    for x in 0..w {
+                        let xi = x as isize;
+                        let yi = y as isize;
+                        let gx = -at(xi - 1, yi - 1) - 2.0 * at(xi - 1, yi) - at(xi - 1, yi + 1)
+                            + at(xi + 1, yi - 1)
+                            + 2.0 * at(xi + 1, yi)
+                            + at(xi + 1, yi + 1);
+                        let gy = -at(xi - 1, yi - 1) - 2.0 * at(xi, yi - 1) - at(xi + 1, yi - 1)
+                            + at(xi - 1, yi + 1)
+                            + 2.0 * at(xi, yi + 1)
+                            + at(xi + 1, yi + 1);
+                        let mag = (gx * gx + gy * gy).sqrt().min(255.0);
+                        out[y * w + x] = (255.0 - mag).round() as u8;
+                    }
+                }
+                for (i, p) in px.pixels_mut().enumerate() {
+                    let v = out[i];
+                    p.0[0] = v;
+                    p.0[1] = v;
+                    p.0[2] = v;
+                }
+            }
         }
     }
+}
+
+/// Build a 256-entry tone curve from sorted control points using a monotone
+/// cubic Hermite spline, so the curve never overshoots between points.
+pub fn curve_lut(points: &[(f32, f32)]) -> [u8; 256] {
+    let mut pts: Vec<(f32, f32)> = points.iter().map(|&(x, y)| (x.clamp(0.0, 255.0), y.clamp(0.0, 255.0))).collect();
+    pts.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    pts.dedup_by(|a, b| (a.0 - b.0).abs() < 0.5);
+    if pts.len() < 2 {
+        return std::array::from_fn(|i| i as u8);
+    }
+    let n = pts.len();
+    let mut d = vec![0.0f32; n - 1];
+    for i in 0..n - 1 {
+        let dx = (pts[i + 1].0 - pts[i].0).max(1e-3);
+        d[i] = (pts[i + 1].1 - pts[i].1) / dx;
+    }
+    let mut m = vec![0.0f32; n];
+    m[0] = d[0];
+    m[n - 1] = d[n - 2];
+    for i in 1..n - 1 {
+        if d[i - 1] * d[i] <= 0.0 {
+            m[i] = 0.0;
+        } else {
+            m[i] = (d[i - 1] + d[i]) * 0.5;
+        }
+    }
+    for i in 0..n - 1 {
+        if d[i].abs() < 1e-6 {
+            m[i] = 0.0;
+            m[i + 1] = 0.0;
+        } else {
+            let a = m[i] / d[i];
+            let b = m[i + 1] / d[i];
+            let s = a * a + b * b;
+            if s > 9.0 {
+                let t = 3.0 / s.sqrt();
+                m[i] = t * a * d[i];
+                m[i + 1] = t * b * d[i];
+            }
+        }
+    }
+    std::array::from_fn(|i| {
+        let x = i as f32;
+        if x <= pts[0].0 {
+            return pts[0].1.round().clamp(0.0, 255.0) as u8;
+        }
+        if x >= pts[n - 1].0 {
+            return pts[n - 1].1.round().clamp(0.0, 255.0) as u8;
+        }
+        let mut k = 0;
+        while k + 1 < n - 1 && x > pts[k + 1].0 {
+            k += 1;
+        }
+        let (x0, y0) = pts[k];
+        let (x1, y1) = pts[k + 1];
+        let h = (x1 - x0).max(1e-3);
+        let t = (x - x0) / h;
+        let t2 = t * t;
+        let t3 = t2 * t;
+        let h00 = 2.0 * t3 - 3.0 * t2 + 1.0;
+        let h10 = t3 - 2.0 * t2 + t;
+        let h01 = -2.0 * t3 + 3.0 * t2;
+        let h11 = t3 - t2;
+        let y = h00 * y0 + h10 * h * m[k] + h01 * y1 + h11 * h * m[k + 1];
+        y.round().clamp(0.0, 255.0) as u8
+    })
+}
+
+fn rgb_to_hsl(r: u8, g: u8, b: u8) -> (f32, f32, f32) {
+    let r = r as f32 / 255.0;
+    let g = g as f32 / 255.0;
+    let b = b as f32 / 255.0;
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let l = (max + min) * 0.5;
+    if (max - min).abs() < 1e-6 {
+        return (0.0, 0.0, l);
+    }
+    let delta = max - min;
+    let s = if l > 0.5 { delta / (2.0 - max - min) } else { delta / (max + min) };
+    let h = if max == r {
+        60.0 * (((g - b) / delta) % 6.0)
+    } else if max == g {
+        60.0 * ((b - r) / delta + 2.0)
+    } else {
+        60.0 * ((r - g) / delta + 4.0)
+    };
+    (h.rem_euclid(360.0), s.clamp(0.0, 1.0), l)
+}
+
+fn hsl_to_rgb(h: f32, s: f32, l: f32) -> (f32, f32, f32) {
+    if s <= 1e-6 {
+        return (l, l, l);
+    }
+    let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
+    let hp = h.rem_euclid(360.0) / 60.0;
+    let x = c * (1.0 - (hp % 2.0 - 1.0).abs());
+    let (r, g, b) = match hp as u32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    let m = l - c * 0.5;
+    (r + m, g + m, b + m)
 }
 
 #[inline]
@@ -407,6 +657,69 @@ mod tests {
         for p in img.pixels() {
             assert!(p.0[0] == 0 || p.0[0] == 255);
         }
+    }
+
+    #[test]
+    fn levels_applies_black_white_and_gamma() {
+        let mut img = RgbaImage::new(3, 1);
+        img.put_pixel(0, 0, Rgba([50, 50, 50, 255]));
+        img.put_pixel(1, 0, Rgba([64, 64, 64, 255]));
+        img.put_pixel(2, 0, Rgba([192, 192, 192, 255]));
+        let k = FilterKind::Levels { in_black: 50.0, gamma: 1.0, in_white: 200.0, out_black: 0.0, out_white: 255.0 };
+        k.apply(&mut img);
+        assert_eq!(img.get_pixel(0, 0).0[0], 0);
+        // 64 -> (64-50)/150 = 0.0933 -> 24
+        assert!((img.get_pixel(1, 0).0[0] as i32 - 24).abs() <= 1, "got {:?}", img.get_pixel(1, 0).0);
+        // 192 -> (192-50)/150 = 0.9467 -> 241
+        assert!((img.get_pixel(2, 0).0[0] as i32 - 241).abs() <= 1, "got {:?}", img.get_pixel(2, 0).0);
+        // Gamma > 1 brightens midtones.
+        let mut img2 = RgbaImage::from_pixel(1, 1, Rgba([128, 128, 128, 255]));
+        FilterKind::Levels { in_black: 0.0, gamma: 2.0, in_white: 255.0, out_black: 0.0, out_white: 255.0 }.apply(&mut img2);
+        assert!(img2.get_pixel(0, 0).0[0] > 160);
+    }
+
+    #[test]
+    fn curves_identity_and_inversion() {
+        let lut = curve_lut(&[(0.0, 0.0), (255.0, 255.0)]);
+        for (i, v) in lut.iter().enumerate() {
+            assert_eq!(*v as usize, i);
+        }
+        let inv = curve_lut(&[(0.0, 255.0), (255.0, 0.0)]);
+        assert!(inv[0] > 250);
+        assert!(inv[255] < 5);
+        // A lifted midpoint brightens the midtones and stays monotone.
+        let lifted = curve_lut(&[(0.0, 0.0), (128.0, 190.0), (255.0, 255.0)]);
+        assert!(lifted[128] >= 185 && lifted[128] <= 195);
+        assert!(lifted.windows(2).all(|w| w[0] <= w[1]));
+    }
+
+    #[test]
+    fn hue_saturation_desaturates_and_rotates() {
+        let mut img = RgbaImage::from_pixel(1, 1, Rgba([255, 0, 0, 255]));
+        FilterKind::HueSaturation { hue: 0.0, saturation: -100.0, lightness: 0.0 }.apply(&mut img);
+        let p = img.get_pixel(0, 0).0;
+        assert!(p[0] == p[1] && p[1] == p[2], "got {p:?}");
+        let mut img = RgbaImage::from_pixel(1, 1, Rgba([255, 0, 0, 255]));
+        FilterKind::HueSaturation { hue: 120.0, saturation: 0.0, lightness: 0.0 }.apply(&mut img);
+        let p = img.get_pixel(0, 0).0;
+        assert_eq!(p, [0, 255, 0, 255]);
+    }
+
+    #[test]
+    fn emboss_and_find_edges_keep_alpha() {
+        let mut img = RgbaImage::from_pixel(10, 10, Rgba([0, 0, 0, 255]));
+        for y in 0..10 {
+            for x in 5..10 {
+                img.put_pixel(x, y, Rgba([255, 255, 255, 255]));
+            }
+        }
+        let mut e = img.clone();
+        FilterKind::FindEdges.apply(&mut e);
+        // Flat areas become white, the edge between black and white becomes dark.
+        assert_eq!(e.get_pixel(1, 1).0[0], 255);
+        assert!(e.get_pixel(5, 5).0[0] < 60, "edge pixel {}", e.get_pixel(5, 5).0[0]);
+        FilterKind::Emboss.apply(&mut img);
+        assert_eq!(img.get_pixel(0, 0).0[3], 255);
     }
 
     #[test]

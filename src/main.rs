@@ -18,7 +18,6 @@ fn main() -> eframe::Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size(platform::initial_size())
             .with_min_inner_size([960.0, 620.0])
-            .with_decorations(false)
             .with_title("Sable")
             .with_app_id("sable"),
         centered: true,

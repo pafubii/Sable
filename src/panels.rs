@@ -197,6 +197,7 @@ pub fn segmented(ui: &mut Ui, options: &[&str], selected: &mut usize) -> bool {
 }
 
 /// Animated dashed outline ("marching ants") along a polyline.
+#[allow(dead_code)]
 pub fn ants_path(painter: &egui::Painter, pts: &[Pos2], phase: f32, closed: bool) {
     if pts.len() < 2 {
         return;
@@ -234,6 +235,32 @@ pub fn ants_path(painter: &egui::Painter, pts: &[Pos2], phase: f32, closed: bool
             i += 1;
             cur = next;
         }
+    }
+}
+
+/// Marching-ants dashes along one straight segment (used by the mask-based
+/// selection outline, which can have thousands of short boundary segments).
+pub fn ants_line(painter: &egui::Painter, a: Pos2, b: Pos2, phase: f32) {
+    let dash = 5.0f32;
+    let period = dash * 2.0;
+    let len = (b - a).length();
+    if len <= 1e-4 {
+        return;
+    }
+    let dir = (b - a) / len;
+    let mut pos = 0.0f32;
+    let mut t = phase.rem_euclid(period);
+    let mut guard = 0;
+    while pos < len - 1e-4 && guard < 8192 {
+        guard += 1;
+        let to_boundary = if t < dash { dash - t } else { period - t };
+        let step = (len - pos).min(to_boundary);
+        let s = a + dir * pos;
+        let e = a + dir * (pos + step);
+        let col = if t < dash { Color32::from_rgb(0xF2, 0xF2, 0xF4) } else { Color32::from_rgba_unmultiplied(0, 0, 0, 230) };
+        painter.line_segment([s, e], Stroke::new(1.4_f32, col));
+        t = (t + step).rem_euclid(period);
+        pos += step;
     }
 }
 
@@ -328,6 +355,12 @@ enum Act {
     Deselect,
     InvertSel,
     ClearSelection,
+    FillFg,
+    FillBg,
+    StrokeSel,
+    FreeTransform,
+    CanvasSize,
+    MergeVisible,
     Desaturate,
     InvertFilter,
     Filter(FilterKind),
@@ -464,21 +497,61 @@ impl Sable {
         let pct = |v: f32| format!("{:.0}%", v * 100.0);
 
         match self.tool {
-            Tool::Brush | Tool::Eraser => {
+            Tool::Brush | Tool::Eraser | Tool::CloneStamp => {
                 param_slider(&mut bar, "Size", &mut self.brush_size, 1.0..=180.0, px);
                 param_slider(&mut bar, "Opacity", &mut self.brush_opacity, 0.05..=1.0, pct);
-                if self.tool == Tool::Brush {
-                    param_slider(&mut bar, "Hardness", &mut self.hardness, 0.0..=1.0, pct);
-                }
+                param_slider(&mut bar, "Hardness", &mut self.hardness, 0.0..=1.0, pct);
                 bar.add_space(6.0);
                 vsep(&mut bar);
                 bar.add_space(6.0);
-                let tip = if self.tool == Tool::Brush {
-                    "Foreground color. Click a swatch on the right to change it."
-                } else {
-                    "Erases the active layer to transparency"
+                let tip = match self.tool {
+                    Tool::Brush => "Foreground color. Click a swatch on the right to change it.".to_string(),
+                    Tool::Eraser => "Erases the active layer to transparency".to_string(),
+                    _ => match self.clone_src {
+                        Some((x, y)) => format!("Clone source: {x:.0}, {y:.0}  ·  Alt+click to move it"),
+                        None => "Alt+click a clean area to set the clone source, then paint".to_string(),
+                    },
                 };
                 bar.label(RichText::new(tip).size(12.0).color(TEXT_DIM));
+            }
+            Tool::DodgeBurn => {
+                let mut mode = if self.dodge_burn_mode { 1usize } else { 0usize };
+                if segmented(&mut bar, &["Dodge (lighten)", "Burn (darken)"], &mut mode) {
+                    self.dodge_burn_mode = mode == 1;
+                }
+                bar.add_space(8.0);
+                param_slider(&mut bar, "Size", &mut self.brush_size, 1.0..=180.0, px);
+                param_slider(&mut bar, "Opacity", &mut self.brush_opacity, 0.05..=1.0, pct);
+                bar.add_space(6.0);
+                bar.label(RichText::new("Paints over midtones with a soft round brush").size(12.0).color(TEXT_DIM));
+            }
+            Tool::Lasso => {
+                if text_chip(&mut bar, "Select All").on_hover_text("Ctrl+A").clicked() {
+                    self.select_all();
+                }
+                if text_chip(&mut bar, "Deselect").on_hover_text("Ctrl+D").clicked() {
+                    self.deselect();
+                }
+                if text_chip(&mut bar, "Invert").on_hover_text("Ctrl+Shift+I").clicked() {
+                    self.invert_selection();
+                }
+                bar.add_space(4.0);
+                bar.label(RichText::new("Drag to draw a freehand outline; release to close it. Shift adds, Alt subtracts.").size(12.0).color(TEXT_DIM));
+            }
+            Tool::MagicWand => {
+                param_slider(&mut bar, "Tolerance", &mut self.tolerance, 0.0..=1.0, pct);
+                bar.add_space(6.0);
+                let mut contig = if self.wand_contiguous { 0usize } else { 1usize };
+                if segmented(&mut bar, &["Contiguous", "Global"], &mut contig) {
+                    self.wand_contiguous = contig == 0;
+                }
+                bar.add_space(6.0);
+                if text_chip(&mut bar, "Deselect").on_hover_text("Ctrl+D").clicked() {
+                    self.deselect();
+                }
+                if text_chip(&mut bar, "Invert").on_hover_text("Ctrl+Shift+I").clicked() {
+                    self.invert_selection();
+                }
             }
             Tool::Bucket => {
                 param_slider(&mut bar, "Tolerance", &mut self.tolerance, 0.0..=1.0, pct);
@@ -575,8 +648,8 @@ impl Sable {
     pub(crate) fn tools_panel(&mut self, ui: &mut Ui) {
         let groups: [&[Tool]; 6] = [
             &[Tool::Move],
-            &[Tool::RectSelect, Tool::EllipseSelect],
-            &[Tool::Brush, Tool::Eraser, Tool::Bucket, Tool::Gradient],
+            &[Tool::RectSelect, Tool::EllipseSelect, Tool::Lasso, Tool::MagicWand],
+            &[Tool::Brush, Tool::CloneStamp, Tool::DodgeBurn, Tool::Eraser, Tool::Bucket, Tool::Gradient],
             &[Tool::Line, Tool::Rect, Tool::Ellipse],
             &[Tool::Text, Tool::Eyedropper],
             &[Tool::Hand, Tool::Zoom],
@@ -585,19 +658,22 @@ impl Sable {
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
             .auto_shrink([true, true])
             .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 4.0;
+                // 34 px buttons with tight spacing so all 18 tools fit on a
+                // default-sized window without scrolling (they still scroll on
+                // very short windows).
+                ui.spacing_mut().item_spacing.y = 2.0;
                 for (gi, group) in groups.iter().enumerate() {
                     if gi > 0 {
-                        let (r, _) = ui.allocate_exact_size(vec2(40.0, 9.0), Sense::hover());
+                        let (r, _) = ui.allocate_exact_size(vec2(38.0, 6.0), Sense::hover());
                         ui.painter().hline(
-                            (r.left() + 10.0)..=(r.right() - 10.0),
+                            (r.left() + 4.0)..=(r.right() - 4.0),
                             r.center().y,
                             Stroke::new(1.0_f32, LINE),
                         );
                     }
                     for tool in group.iter() {
                         let tip = format!("{}  ({})", tool.name(), tool.shortcut());
-                        if icon_button(ui, tool.icon(), 40.0, self.tool == *tool, &tip).clicked() {
+                        if icon_button(ui, tool.icon(), 34.0, self.tool == *tool, &tip).clicked() {
                             self.tool = *tool;
                         }
                     }
@@ -616,7 +692,81 @@ impl Sable {
                 self.color_card(ui);
                 ui.add_space(10.0);
                 self.layers_card(ui);
+                ui.add_space(10.0);
+                self.history_card(ui);
             });
+    }
+
+    // ----- history card ----------------------------------------------------
+
+    fn history_card(&mut self, ui: &mut Ui) {
+        let mut jump: Option<usize> = None;
+        card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("HISTORY").size(10.5).color(TEXT_FAINT).strong());
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(format!("{} step{}", self.history.undo_len(), if self.history.undo_len() == 1 { "" } else { "s" }))
+                            .size(11.0)
+                            .color(TEXT_FAINT),
+                    );
+                });
+            });
+            ui.add_space(6.0);
+            let done = self.history.undo_len();
+            let undo_labels: Vec<&'static str> = self.history.undo_labels();
+            let redo_labels: Vec<&'static str> = self.history.redo_labels();
+            let rows = 1 + undo_labels.len() + redo_labels.len();
+            let max_h: f32 = 190.0;
+            let wanted_h = rows as f32 * 27.0 + 2.0;
+            ScrollArea::vertical()
+                .max_height(max_h.min(wanted_h))
+                .auto_shrink([false, true])
+                .id_salt("history-scroll")
+                .stick_to_bottom(true)
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.set_width(ui.available_width());
+                    // Row 0: the document as it was opened / created.
+                    let entries: Vec<(usize, &'static str, bool)> = std::iter::once((0usize, "Initial state", true))
+                        .chain(undo_labels.iter().enumerate().map(|(i, l)| (i + 1, *l, true)))
+                        .chain(redo_labels.iter().enumerate().map(move |(i, l)| (done + 1 + i, *l, false)))
+                        .collect();
+                    for (target, label, is_done) in entries {
+                        let current = is_done && target == done;
+                        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 25.0), Sense::click());
+                        let p = ui.painter();
+                        if current {
+                            p.rect_filled(rect, 8.0, WHITE);
+                        } else if resp.hovered() {
+                            p.rect_filled(rect, 8.0, HOVER);
+                        }
+                        let num = format!("{target}");
+                        let col = if current {
+                            BLACK
+                        } else if is_done {
+                            if resp.hovered() { WHITE } else { TEXT }
+                        } else {
+                            TEXT_FAINT
+                        };
+                        p.text(pos2(rect.left() + 12.0, rect.center().y), Align2::LEFT_CENTER, num, FontId::monospace(10.5), if current { Color32::from_gray(0x55) } else { TEXT_FAINT });
+                        p.text(pos2(rect.left() + 40.0, rect.center().y), Align2::LEFT_CENTER, label, FontId::proportional(12.0), col);
+                        if resp.clicked() && !current {
+                            jump = Some(target);
+                        }
+                    }
+                });
+            ui.add_space(4.0);
+            ui.add(
+                Label::new(RichText::new("Click any step to jump back or forward. Up to 60 steps are kept.")
+                    .size(11.0)
+                    .color(TEXT_FAINT))
+                .wrap(),
+            );
+        });
+        if let Some(t) = jump {
+            self.jump_history(t);
+        }
     }
 
     fn color_card(&mut self, ui: &mut Ui) {
@@ -975,11 +1125,10 @@ impl Sable {
         let anchor = self.menu_anchor;
         let mut act: Option<Act> = None;
         let has_sel = self.doc.state.selection.is_some();
-        let crop_ok = matches!(self.doc.state.selection, Some(s) if !s.inverted);
+        let crop_ok = matches!(&self.doc.state.selection, Some(s) if !s.is_full());
         let multi_layer = self.doc.state.layers.len() > 1;
         let active = self.doc.state.active;
         let layer_count = self.doc.state.layers.len();
-        let selection = self.doc.state.selection;
         let undo_label = self.history.undo_label().map(|s| format!("Undo {s}")).unwrap_or_else(|| "Undo".into());
         let redo_label = self.history.redo_label().map(|s| format!("Redo {s}")).unwrap_or_else(|| "Redo".into());
         let can_undo = self.history.can_undo();
@@ -1024,22 +1173,26 @@ impl Sable {
                                 hit(menu_item(ui, None, "Deselect", "Ctrl+D", has_sel), Act::Deselect, &mut act);
                                 hit(menu_item(ui, None, "Invert Selection", "Ctrl+Shift+I", true), Act::InvertSel, &mut act);
                                 hit(menu_item(ui, Some(Icon::Trash), "Clear Selection Contents", "Delete", has_sel), Act::ClearSelection, &mut act);
+                                menu_sep(ui);
+                                hit(menu_item(ui, None, "Fill with Foreground", "Ctrl+Shift+Del", true), Act::FillFg, &mut act);
+                                hit(menu_item(ui, None, "Fill with Background", "Ctrl+Shift+Bksp", true), Act::FillBg, &mut act);
+                                hit(menu_item(ui, None, "Stroke Selection…", "Ctrl+Shift+Enter", has_sel), Act::StrokeSel, &mut act);
+                                menu_sep(ui);
+                                hit(menu_item(ui, None, "Free Transform…", "Ctrl+T", true), Act::FreeTransform, &mut act);
                             }
                             MenuId::Image => {
                                 hit(menu_item(ui, None, "Desaturate", "", true), Act::Desaturate, &mut act);
                                 hit(menu_item(ui, None, "Invert", "", true), Act::InvertFilter, &mut act);
+                                hit(menu_item(ui, None, "Auto Contrast", "", true), Act::Filter(FilterKind::AutoContrast), &mut act);
                                 menu_sep(ui);
+                                hit(menu_item(ui, None, "Levels…", "", true), Act::Filter(FilterKind::levels()), &mut act);
+                                hit(menu_item(ui, None, "Curves…", "", true), Act::Filter(FilterKind::curves()), &mut act);
+                                hit(menu_item(ui, None, "Hue / Saturation…", "", true), Act::Filter(FilterKind::hue_saturation()), &mut act);
                                 hit(menu_item(ui, None, "Brightness & Contrast…", "", true), Act::Filter(FilterKind::brightness_contrast()), &mut act);
-                                hit(menu_item(ui, None, "Gaussian Blur…", "", true), Act::Filter(FilterKind::blur()), &mut act);
-                                hit(menu_item(ui, None, "Unsharp Mask (Sharpen)…", "", true), Act::Filter(FilterKind::sharpen()), &mut act);
-                                hit(menu_item(ui, None, "Add Noise…", "", true), Act::Filter(FilterKind::noise()), &mut act);
-                                hit(menu_item(ui, None, "Vignette…", "", true), Act::Filter(FilterKind::vignette()), &mut act);
-                                hit(menu_item(ui, None, "Pixelate…", "", true), Act::Filter(FilterKind::pixelate()), &mut act);
-                                hit(menu_item(ui, None, "Threshold…", "", true), Act::Filter(FilterKind::threshold()), &mut act);
-                                hit(menu_item(ui, None, "Posterize…", "", true), Act::Filter(FilterKind::posterize()), &mut act);
                                 menu_sep(ui);
                                 hit(menu_item(ui, None, "Crop to Selection", "", crop_ok), Act::CropToSel, &mut act);
                                 hit(menu_item(ui, None, "Image Size…", "", true), Act::ResizeImage, &mut act);
+                                hit(menu_item(ui, None, "Canvas Size…", "", true), Act::CanvasSize, &mut act);
                                 hit(menu_item(ui, None, "Flatten Image", "", multi_layer), Act::Flatten, &mut act);
                                 menu_sep(ui);
                                 hit(menu_item(ui, None, "Flip Canvas Horizontal", "", true), Act::FlipCanvasH, &mut act);
@@ -1047,11 +1200,24 @@ impl Sable {
                                 hit(menu_item(ui, None, "Rotate 90° Clockwise", "", true), Act::RotateCW, &mut act);
                                 hit(menu_item(ui, None, "Rotate 90° Counter-clockwise", "", true), Act::RotateCCW, &mut act);
                             }
+                            MenuId::Filter => {
+                                hit(menu_item(ui, None, "Gaussian Blur…", "", true), Act::Filter(FilterKind::blur()), &mut act);
+                                hit(menu_item(ui, None, "Unsharp Mask (Sharpen)…", "", true), Act::Filter(FilterKind::sharpen()), &mut act);
+                                hit(menu_item(ui, None, "Add Noise…", "", true), Act::Filter(FilterKind::noise()), &mut act);
+                                menu_sep(ui);
+                                hit(menu_item(ui, None, "Emboss", "", true), Act::Filter(FilterKind::Emboss), &mut act);
+                                hit(menu_item(ui, None, "Find Edges", "", true), Act::Filter(FilterKind::FindEdges), &mut act);
+                                hit(menu_item(ui, None, "Vignette…", "", true), Act::Filter(FilterKind::vignette()), &mut act);
+                                hit(menu_item(ui, None, "Pixelate…", "", true), Act::Filter(FilterKind::pixelate()), &mut act);
+                                hit(menu_item(ui, None, "Threshold…", "", true), Act::Filter(FilterKind::threshold()), &mut act);
+                                hit(menu_item(ui, None, "Posterize…", "", true), Act::Filter(FilterKind::posterize()), &mut act);
+                            }
                             MenuId::Layer => {
                                 hit(menu_item(ui, Some(Icon::Plus), "New Layer", "", true), Act::AddLayer, &mut act);
                                 hit(menu_item(ui, Some(Icon::Duplicate), "Duplicate Layer", "", true), Act::DupLayer, &mut act);
                                 hit(menu_item(ui, Some(Icon::Trash), "Delete Layer", "", layer_count > 1), Act::DelLayer, &mut act);
                                 hit(menu_item(ui, Some(Icon::MergeDown), "Merge Down", "", active > 0), Act::MergeDown, &mut act);
+                                hit(menu_item(ui, None, "Merge Visible", "", layer_count > 1), Act::MergeVisible, &mut act);
                                 menu_sep(ui);
                                 hit(menu_item(ui, Some(Icon::ArrowUp), "Bring Layer Forward", "", active + 1 < layer_count), Act::LayerUp, &mut act);
                                 hit(menu_item(ui, Some(Icon::ArrowDown), "Send Layer Backward", "", active > 0), Act::LayerDown, &mut act);
@@ -1078,7 +1244,6 @@ impl Sable {
                                 );
                             }
                         }
-                        let _ = selection;
                     })
             });
 
@@ -1111,6 +1276,12 @@ impl Sable {
             Act::Deselect => self.deselect(),
             Act::InvertSel => self.invert_selection(),
             Act::ClearSelection => self.clear_selected("Clear"),
+            Act::FillFg => self.fill_selected(self.fg, "Fill"),
+            Act::FillBg => self.fill_selected(self.bg, "Fill"),
+            Act::StrokeSel => self.open_stroke_dialog(),
+            Act::FreeTransform => self.open_transform_dialog(),
+            Act::CanvasSize => self.open_canvas_dialog(),
+            Act::MergeVisible => self.merge_visible(),
             Act::Desaturate => self.apply_instant_filter(FilterKind::Desaturate),
             Act::InvertFilter => self.apply_instant_filter(FilterKind::Invert),
             Act::Filter(kind) => self.open_filter_dialog(kind),
@@ -1319,6 +1490,97 @@ impl Sable {
                                             preview_changed = true;
                                         }
                                     }
+                                    FilterKind::Levels { in_black, gamma, in_white, out_black, out_white } => {
+                                        if let Some(idx) = before.layer_index(*layer_id) {
+                                            let hist = histogram_of(&before.layers[idx].pixels);
+                                            hist_strip(ui, &hist, 0);
+                                        }
+                                        preview_changed |= param_slider(ui, "Input black", in_black, 0.0..=250.0, |v| format!("{v:.0}"));
+                                        preview_changed |= param_slider(ui, "Gamma", gamma, 0.10..=5.0, |v| format!("{v:.2}"));
+                                        preview_changed |= param_slider(ui, "Input white", in_white, 5.0..=255.0, |v| format!("{v:.0}"));
+                                        preview_changed |= param_slider(ui, "Output black", out_black, 0.0..=255.0, |v| format!("{v:.0}"));
+                                        preview_changed |= param_slider(ui, "Output white", out_white, 0.0..=255.0, |v| format!("{v:.0}"));
+                                        if *in_white < *in_black + 1.0 {
+                                            *in_white = *in_black + 1.0;
+                                        }
+                                        if ui.horizontal(|ui| {
+                                            let mut r = false;
+                                            if text_chip(ui, "Auto levels").on_hover_text("Stretch the histogram to full black / white").clicked() {
+                                                if let Some(idx) = before.layer_index(*layer_id) {
+                                                    let (lo, hi) = hist_range(&before.layers[idx].pixels);
+                                                    *in_black = lo;
+                                                    *in_white = hi.max(lo + 1.0);
+                                                    *gamma = 1.0;
+                                                    *out_black = 0.0;
+                                                    *out_white = 255.0;
+                                                    r = true;
+                                                }
+                                            }
+                                            if text_chip(ui, "Reset").clicked() {
+                                                *in_black = 0.0;
+                                                *gamma = 1.0;
+                                                *in_white = 255.0;
+                                                *out_black = 0.0;
+                                                *out_white = 255.0;
+                                                r = true;
+                                            }
+                                            r
+                                        }).inner {
+                                            preview_changed = true;
+                                        }
+                                    }
+                                    FilterKind::Curves { points } => {
+                                        if let Some(idx) = before.layer_index(*layer_id) {
+                                            let hist = histogram_of(&before.layers[idx].pixels);
+                                            let (changed, reset) = curves_editor(ui, points, &hist);
+                                            preview_changed |= changed;
+                                            if reset {
+                                                *points = vec![(0.0, 0.0), (255.0, 255.0)];
+                                                preview_changed = true;
+                                            }
+                                        }
+                                        ui.add_space(4.0);
+                                        ui.label(RichText::new("Click to add a point, drag to bend the curve, double-click a point to remove it.").size(11.5).color(TEXT_FAINT));
+                                        if ui.horizontal(|ui| {
+                                            let mut r = false;
+                                            if text_chip(ui, "Brighten midtones").clicked() {
+                                                *points = vec![(0.0, 0.0), (64.0, 88.0), (128.0, 165.0), (192.0, 218.0), (255.0, 255.0)];
+                                                r = true;
+                                            }
+                                            if text_chip(ui, "Darken midtones").clicked() {
+                                                *points = vec![(0.0, 0.0), (64.0, 40.0), (128.0, 92.0), (192.0, 160.0), (255.0, 255.0)];
+                                                r = true;
+                                            }
+                                            if text_chip(ui, "S-curve").clicked() {
+                                                *points = vec![(0.0, 0.0), (64.0, 46.0), (128.0, 128.0), (192.0, 212.0), (255.0, 255.0)];
+                                                r = true;
+                                            }
+                                            if text_chip(ui, "Reset").clicked() {
+                                                *points = vec![(0.0, 0.0), (255.0, 255.0)];
+                                                r = true;
+                                            }
+                                            r
+                                        }).inner {
+                                            preview_changed = true;
+                                        }
+                                    }
+                                    FilterKind::HueSaturation { hue, saturation, lightness } => {
+                                        preview_changed |= param_slider(ui, "Hue", hue, -180.0..=180.0, |v| format!("{v:+.0}°"));
+                                        preview_changed |= param_slider(ui, "Saturation", saturation, -100.0..=100.0, |v| format!("{v:+.0}"));
+                                        preview_changed |= param_slider(ui, "Lightness", lightness, -100.0..=100.0, |v| format!("{v:+.0}"));
+                                        if ui.horizontal(|ui| {
+                                            if text_chip(ui, "Reset").clicked() {
+                                                *hue = 0.0;
+                                                *saturation = 0.0;
+                                                *lightness = 0.0;
+                                                true
+                                            } else {
+                                                false
+                                            }
+                                        }).inner {
+                                            preview_changed = true;
+                                        }
+                                    }
                                     _ => {}
                                 }
                                 ui.add_space(6.0);
@@ -1327,6 +1589,114 @@ impl Sable {
                                         .size(11.5)
                                         .color(TEXT_FAINT),
                                 );
+                                if let Some(ok) = dialog_buttons(ui, "Cancel", "Apply", true) {
+                                    outcome = Some(if ok { Outcome::Apply } else { Outcome::Cancel });
+                                }
+                            }
+                            Dialog::Transform { scale_x, scale_y, angle, offset_x, offset_y, .. } => {
+                                dialog_title(ui, "Free Transform", "Scale, rotate and move the active layer around its centre. The preview updates live.");
+                                preview_changed |= param_slider(ui, "Width", scale_x, 10.0..=400.0, |v| format!("{v:.0}%"));
+                                preview_changed |= param_slider(ui, "Height", scale_y, 10.0..=400.0, |v| format!("{v:.0}%"));
+                                preview_changed |= param_slider(ui, "Angle", angle, -180.0..=180.0, |v| format!("{v:+.0}°"));
+                                preview_changed |= param_slider(ui, "Move X", offset_x, -2000.0..=2000.0, |v| format!("{v:+.0} px"));
+                                preview_changed |= param_slider(ui, "Move Y", offset_y, -2000.0..=2000.0, |v| format!("{v:+.0} px"));
+                                ui.add_space(4.0);
+                                if ui.horizontal(|ui| {
+                                    let mut r = false;
+                                    if text_chip(ui, "Rotate 90° left").clicked() {
+                                        *angle = (*angle - 90.0).rem_euclid(360.0);
+                                        if *angle > 180.0 {
+                                            *angle -= 360.0;
+                                        }
+                                        r = true;
+                                    }
+                                    if text_chip(ui, "Rotate 90° right").clicked() {
+                                        *angle = (*angle + 90.0).rem_euclid(360.0);
+                                        if *angle > 180.0 {
+                                            *angle -= 360.0;
+                                        }
+                                        r = true;
+                                    }
+                                    if text_chip(ui, "Reset").clicked() {
+                                        *scale_x = 100.0;
+                                        *scale_y = 100.0;
+                                        *angle = 0.0;
+                                        *offset_x = 0.0;
+                                        *offset_y = 0.0;
+                                        r = true;
+                                    }
+                                    r
+                                }).inner {
+                                    preview_changed = true;
+                                }
+                                ui.add_space(4.0);
+                                ui.label(RichText::new("Pixels that rotate or shrink past the layer edge become transparent; the layer is resampled smoothly.").size(11.5).color(TEXT_FAINT));
+                                if let Some(ok) = dialog_buttons(ui, "Cancel", "Apply", true) {
+                                    outcome = Some(if ok { Outcome::Apply } else { Outcome::Cancel });
+                                }
+                            }
+                            Dialog::Canvas { width, height, anchor, before } => {
+                                dialog_title(ui, "Canvas Size", "Grow or crop the canvas. Layers keep their pixel size and are re-anchored.");
+                                ui.horizontal(|ui| {
+                                    ui.vertical(|ui| {
+                                        field_caption(ui, "WIDTH");
+                                        ui.add_sized([118.0, 30.0], DragValue::new(width).range(1..=MAX_DIM).speed(1.0).suffix(" px"));
+                                    });
+                                    ui.add_space(10.0);
+                                    ui.vertical(|ui| {
+                                        field_caption(ui, "HEIGHT");
+                                        ui.add_sized([118.0, 30.0], DragValue::new(height).range(1..=MAX_DIM).speed(1.0).suffix(" px"));
+                                    });
+                                });
+                                if text_chip(ui, "Swap orientation").clicked() {
+                                    std::mem::swap(width, height);
+                                }
+                                ui.add_space(8.0);
+                                field_caption(ui, "ANCHOR");
+                                ui.horizontal(|ui| {
+                                    for ay in 0..3usize {
+                                        for ax in 0..3usize {
+                                            let idx = ay * 3 + ax;
+                                            let (r, resp) = ui.allocate_exact_size(vec2(34.0, 30.0), Sense::click());
+                                            let p = ui.painter();
+                                            let on = *anchor == idx;
+                                            if on {
+                                                p.rect_filled(r, 9.0, WHITE);
+                                            } else if resp.hovered() {
+                                                p.rect_filled(r, 9.0, HOVER);
+                                            } else {
+                                                p.rect_filled(r, 9.0, INSET);
+                                            }
+                                            let c = r.center();
+                                            p.circle_filled(c, 3.2, if on { BLACK } else if resp.hovered() { WHITE } else { TEXT_DIM });
+                                            if resp.clicked() {
+                                                *anchor = idx;
+                                            }
+                                        }
+                                        ui.add_space(3.0);
+                                        if ay < 2 {
+                                            // next row
+                                        }
+                                    }
+                                });
+                                ui.add_space(4.0);
+                                ui.label(RichText::new(format!("Current canvas: {} × {} px", before.width, before.height)).size(11.5).color(TEXT_FAINT));
+                                if let Some(ok) = dialog_buttons(ui, "Cancel", "Apply", true) {
+                                    outcome = Some(if ok { Outcome::Apply } else { Outcome::Cancel });
+                                }
+                            }
+                            Dialog::Stroke { width, opacity, use_bg } => {
+                                dialog_title(ui, "Stroke Selection", "Outline the current selection with a smooth, anti-aliased border.");
+                                param_slider(ui, "Width", width, 1.0..=80.0, |v| format!("{v:.1} px"));
+                                param_slider(ui, "Opacity", opacity, 0.05..=1.0, |v| format!("{:.0}%", v * 100.0));
+                                ui.add_space(6.0);
+                                field_caption(ui, "COLOR");
+                                let mut slot = if *use_bg { 1usize } else { 0usize };
+                                if segmented(ui, &["Foreground", "Background"], &mut slot) {
+                                    *use_bg = slot == 1;
+                                }
+                                ui.add_space(8.0);
+                                ui.label(RichText::new("The stroke is centred on the selection edge and works with rectangles, ellipses, lasso shapes and Magic Wand selections.").size(11.5).color(TEXT_FAINT));
                                 if let Some(ok) = dialog_buttons(ui, "Cancel", "Apply", true) {
                                     outcome = Some(if ok { Outcome::Apply } else { Outcome::Cancel });
                                 }
@@ -1382,9 +1752,14 @@ impl Sable {
 
         match outcome {
             None => {
+                let is_transform = matches!(dialog, Dialog::Transform { .. });
                 self.dialog = Some(dialog);
                 if preview_changed {
-                    self.preview_filter();
+                    if is_transform {
+                        self.preview_transform();
+                    } else {
+                        self.preview_filter();
+                    }
                 }
             }
             Some(Outcome::Cancel) => match &dialog {
@@ -1392,6 +1767,11 @@ impl Sable {
                     self.dialog = Some(dialog);
                     self.cancel_filter();
                     self.set_status("Filter cancelled");
+                }
+                Dialog::Transform { .. } => {
+                    self.dialog = Some(dialog);
+                    self.cancel_transform();
+                    self.set_status("Transform cancelled");
                 }
                 _ => {
                     self.dialog = None;
@@ -1410,6 +1790,18 @@ impl Sable {
                 Dialog::Filter { .. } => {
                     self.dialog = Some(dialog);
                     self.apply_filter();
+                }
+                Dialog::Transform { .. } => {
+                    self.dialog = Some(dialog);
+                    self.apply_transform();
+                }
+                Dialog::Canvas { .. } => {
+                    self.dialog = Some(dialog);
+                    self.apply_canvas_size();
+                }
+                Dialog::Stroke { .. } => {
+                    self.dialog = Some(dialog);
+                    self.apply_stroke();
                 }
                 Dialog::Confirm { .. } => {}
             },
@@ -1442,6 +1834,226 @@ impl Sable {
             }
         }
     }
+}
+
+/// 256-bin luminance histogram of the opaque pixels in a layer.
+fn histogram_of(img: &image::RgbaImage) -> [u32; 256] {
+    let mut hist = [0u32; 256];
+    for p in img.pixels() {
+        if p.0[3] == 0 {
+            continue;
+        }
+        let l = crate::filters::luma(p.0[0], p.0[1], p.0[2]);
+        hist[l as usize] += 1;
+    }
+    hist
+}
+
+/// 0.5th and 99.5th percentile luminance, used by "Auto levels".
+fn hist_range(img: &image::RgbaImage) -> (f32, f32) {
+    let hist = histogram_of(img);
+    let total: u32 = hist.iter().sum();
+    if total == 0 {
+        return (0.0, 255.0);
+    }
+    let low = (total as f32 * 0.005) as u32;
+    let high = (total as f32 * 0.995) as u32;
+    let mut acc = 0u32;
+    let mut lo = 0usize;
+    let mut hi = 255usize;
+    for (i, c) in hist.iter().enumerate() {
+        acc += *c;
+        if acc >= low {
+            lo = i;
+            break;
+        }
+    }
+    acc = 0;
+    for (i, c) in hist.iter().enumerate() {
+        acc += *c;
+        if acc >= high {
+            hi = i;
+            break;
+        }
+    }
+    if hi <= lo {
+        hi = (lo + 1).min(255);
+    }
+    (lo as f32, hi as f32)
+}
+
+/// A compact histogram strip (log-ish scaled) drawn inside dialog cards.
+fn hist_strip(ui: &mut Ui, hist: &[u32; 256], _channel: u8) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(rect, 10.0, INSET);
+    p.rect_stroke(rect, 10.0, Stroke::new(1.0_f32, LINE), StrokeKind::Inside);
+    let inner = rect.shrink2(vec2(6.0, 6.0));
+    let max = hist.iter().copied().max().unwrap_or(1).max(1) as f32;
+    for i in 0..256 {
+        let v = hist[i] as f32;
+        if v <= 0.0 {
+            continue;
+        }
+        let h = ((v + 1.0).ln() / (max + 1.0).ln()).clamp(0.0, 1.0);
+        let x0 = inner.left() + i as f32 / 256.0 * inner.width();
+        let x1 = inner.left() + (i + 1) as f32 / 256.0 * inner.width();
+        let r = Rect::from_min_max(pos2(x0, inner.bottom() - h * inner.height()), pos2(x1.max(x0 + 1.0), inner.bottom()));
+        p.rect_filled(r, 0.0, Color32::from_white_alpha(70));
+    }
+}
+
+/// Interactive tone-curve editor. Returns `(curve_changed, reset_requested)`.
+fn curves_editor(ui: &mut Ui, points: &mut Vec<(f32, f32)>, hist: &[u32; 256]) -> (bool, bool) {
+    let w = ui.available_width().clamp(200.0, 400.0);
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, 250.0), Sense::click_and_drag());
+    let p = ui.painter().clone();
+    p.rect_filled(rect, 12.0, INSET);
+    p.rect_stroke(rect, 12.0, Stroke::new(1.0_f32, LINE), StrokeKind::Inside);
+    let inner = rect.shrink(12.0);
+    let to_scr = |x: f32, y: f32| pos2(inner.left() + x / 255.0 * inner.width(), inner.bottom() - y / 255.0 * inner.height());
+    let to_val = |pos: Pos2| {
+        (
+            ((pos.x - inner.left()) / inner.width() * 255.0).clamp(0.0, 255.0),
+            ((inner.bottom() - pos.y) / inner.height() * 255.0).clamp(0.0, 255.0),
+        )
+    };
+    // Histogram behind the curve.
+    let max = hist.iter().copied().max().unwrap_or(1).max(1) as f32;
+    for i in 0..256 {
+        let v = hist[i] as f32;
+        if v <= 0.0 {
+            continue;
+        }
+        let h = ((v + 1.0).ln() / (max + 1.0).ln()).clamp(0.0, 1.0);
+        let x0 = inner.left() + i as f32 / 256.0 * inner.width();
+        let x1 = inner.left() + (i + 1) as f32 / 256.0 * inner.width();
+        let r = Rect::from_min_max(pos2(x0, inner.bottom() - h * inner.height()), pos2(x1.max(x0 + 1.0), inner.bottom()));
+        p.rect_filled(r, 0.0, Color32::from_white_alpha(20));
+    }
+    // Grid + identity diagonal.
+    let grid = Stroke::new(1.0_f32, Color32::from_white_alpha(16));
+    for k in 1..4 {
+        let f = k as f32 / 4.0;
+        p.line_segment([pos2(inner.left() + inner.width() * f, inner.top()), pos2(inner.left() + inner.width() * f, inner.bottom())], grid);
+        p.line_segment([pos2(inner.left(), inner.top() + inner.height() * f), pos2(inner.right(), inner.top() + inner.height() * f)], grid);
+    }
+    p.line_segment([to_scr(0.0, 0.0), to_scr(255.0, 255.0)], Stroke::new(1.0_f32, Color32::from_white_alpha(34)));
+
+    // Keep the control points ordered by input value; endpoints stay at x = 0 and x = 255.
+    points.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    if points.is_empty() {
+        *points = vec![(0.0, 0.0), (255.0, 255.0)];
+    }
+    points[0].0 = 0.0;
+    let last = points.len() - 1;
+    points[last].0 = 255.0;
+    let near = |pts: &[(f32, f32)], pos: Pos2| -> Option<usize> {
+        let mut best: Option<(usize, f32)> = None;
+        for (i, &(x, y)) in pts.iter().enumerate() {
+            let d = (to_scr(x, y) - pos).length();
+            if d <= 16.0 && best.map(|(_, bd)| d < bd).unwrap_or(true) {
+                best = Some((i, d));
+            }
+        }
+        best.map(|(i, _)| i)
+    };
+    let insert_at = |pts: &mut Vec<(f32, f32)>, x: f32, y: f32| -> usize {
+        let mut idx = pts.len();
+        for (i, &(px, _)) in pts.iter().enumerate() {
+            if x < px {
+                idx = i;
+                break;
+            }
+        }
+        let idx = idx.clamp(1, pts.len());
+        pts.insert(idx, (x, y));
+        idx
+    };
+
+    let mut changed = false;
+    let mut reset = false;
+    let mem = ui.id().with("curves-drag");
+    let mut drag: Option<usize> = ui.memory(|m| m.data.get_temp(mem));
+    let ptr = resp.interact_pointer_pos();
+
+    if resp.double_clicked() {
+        if let Some(i) = ptr.and_then(|pos| near(points, pos)) {
+            if i > 0 && i + 1 < points.len() {
+                points.remove(i);
+                changed = true;
+            }
+        }
+        drag = None;
+    } else if resp.dragged() {
+        if drag.is_none() {
+            if let Some(pos) = ptr {
+                // Drag the nearest point, or pull a brand-new point out of the curve.
+                drag = Some(match near(points, pos) {
+                    Some(i) => i,
+                    None => {
+                        let (x, y) = to_val(pos);
+                        let idx = insert_at(points, x, y);
+                        changed = true;
+                        idx
+                    }
+                });
+            }
+        }
+        if let (Some(i), Some(pos)) = (drag, ptr) {
+            if i < points.len() {
+                let (x, y) = to_val(pos);
+                let mut nx = x;
+                let mut ny = y;
+                if i == 0 {
+                    nx = 0.0;
+                } else if i + 1 == points.len() {
+                    nx = 255.0;
+                } else {
+                    nx = nx.clamp(points[i - 1].0 + 1.0, points[i + 1].0 - 1.0);
+                }
+                ny = ny.clamp(0.0, 255.0);
+                if (nx - points[i].0).abs() > 1e-3 || (ny - points[i].1).abs() > 1e-3 {
+                    points[i] = (nx, ny);
+                    changed = true;
+                }
+            }
+        }
+    } else if resp.clicked() {
+        if let Some(pos) = ptr {
+            if near(points, pos).is_none() {
+                let (x, y) = to_val(pos);
+                // Ignore clicks that land on top of the two fixed endpoints.
+                if x > 3.0 && x < 252.0 {
+                    insert_at(points, x, y);
+                    changed = true;
+                }
+            }
+        }
+        drag = None;
+    }
+    if resp.drag_stopped() {
+        drag = None;
+    }
+    ui.memory_mut(|m| m.data.insert_temp(mem, drag));
+
+    // Curve, sampled through the same LUT the filter uses.
+    let lut = crate::filters::curve_lut(points);
+    let mut prev = to_scr(0.0, lut[0] as f32);
+    for (i, v) in lut.iter().enumerate().skip(1) {
+        let c = to_scr(i as f32, *v as f32);
+        p.line_segment([prev, c], Stroke::new(2.0_f32, WHITE));
+        prev = c;
+    }
+    // Control points.
+    for (i, &(x, y)) in points.iter().enumerate() {
+        let c = to_scr(x, y);
+        let r = if drag == Some(i) { 6.0 } else { 4.6 };
+        p.circle_filled(c, r, WHITE);
+        p.circle_stroke(c, r, Stroke::new(1.2_f32, Color32::from_black_alpha(190)));
+    }
+    let _ = &mut reset;
+    (changed, reset)
 }
 
 fn swatch_circle(ui: &mut Ui, color: [u8; 3], size: f32, selected: bool, tip: &str) -> Response {

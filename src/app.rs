@@ -25,8 +25,12 @@ pub enum Tool {
     Move,
     RectSelect,
     EllipseSelect,
+    Lasso,
+    MagicWand,
     Brush,
+    CloneStamp,
     Eraser,
+    DodgeBurn,
     Bucket,
     Gradient,
     Line,
@@ -39,13 +43,40 @@ pub enum Tool {
 }
 
 impl Tool {
+    /// Every tool in toolbar order (used by the metadata test and docs).
+    #[allow(dead_code)]
+    pub const ALL: [Tool; 18] = [
+        Tool::Move,
+        Tool::RectSelect,
+        Tool::EllipseSelect,
+        Tool::Lasso,
+        Tool::MagicWand,
+        Tool::Brush,
+        Tool::CloneStamp,
+        Tool::Eraser,
+        Tool::DodgeBurn,
+        Tool::Bucket,
+        Tool::Gradient,
+        Tool::Line,
+        Tool::Rect,
+        Tool::Ellipse,
+        Tool::Text,
+        Tool::Eyedropper,
+        Tool::Hand,
+        Tool::Zoom,
+    ];
+
     pub fn name(self) -> &'static str {
         match self {
             Tool::Move => "Move",
             Tool::RectSelect => "Rectangular Marquee",
             Tool::EllipseSelect => "Elliptical Marquee",
+            Tool::Lasso => "Lasso",
+            Tool::MagicWand => "Magic Wand",
             Tool::Brush => "Brush",
+            Tool::CloneStamp => "Clone Stamp",
             Tool::Eraser => "Eraser",
+            Tool::DodgeBurn => "Dodge / Burn",
             Tool::Bucket => "Paint Bucket",
             Tool::Gradient => "Gradient",
             Tool::Line => "Line",
@@ -63,8 +94,12 @@ impl Tool {
             Tool::Move => "V",
             Tool::RectSelect => "M",
             Tool::EllipseSelect => "Shift+M",
+            Tool::Lasso => "L",
+            Tool::MagicWand => "W",
             Tool::Brush => "B",
+            Tool::CloneStamp => "S",
             Tool::Eraser => "E",
+            Tool::DodgeBurn => "O",
             Tool::Bucket => "K",
             Tool::Gradient => "G",
             Tool::Line => "U",
@@ -82,8 +117,12 @@ impl Tool {
             Tool::Move => Icon::Move,
             Tool::RectSelect => Icon::SelectRect,
             Tool::EllipseSelect => Icon::SelectEllipse,
+            Tool::Lasso => Icon::Lasso,
+            Tool::MagicWand => Icon::Wand,
             Tool::Brush => Icon::Brush,
+            Tool::CloneStamp => Icon::CloneStamp,
             Tool::Eraser => Icon::Eraser,
+            Tool::DodgeBurn => Icon::DodgeBurn,
             Tool::Bucket => Icon::Bucket,
             Tool::Gradient => Icon::Gradient,
             Tool::Line => Icon::Line,
@@ -104,10 +143,14 @@ impl Tool {
         match self {
             Tool::Move => "Drag to move the active layer. Arrow keys nudge it by one pixel.",
             Tool::RectSelect | Tool::EllipseSelect => {
-                "Drag to select. Edit menu: Select All, Deselect, Invert Selection. Most tools and filters respect the selection."
+                "Drag to select. Shift adds to the selection, Alt subtracts, a plain click deselects. Most tools and filters respect the selection."
             }
+            Tool::Lasso => "Drag to draw a freehand selection. Shift adds to the selection, Alt subtracts from it.",
+            Tool::MagicWand => "Click to select similar pixels. Shift adds, Alt subtracts; raise Tolerance for a looser match.",
             Tool::Brush => "Drag to paint with the foreground color (or press X to swap black / white).",
+            Tool::CloneStamp => "Alt+click to set the clone source, then paint over the area you want to replace.",
             Tool::Eraser => "Drag to erase pixels from the active layer.",
+            Tool::DodgeBurn => "Drag to lighten (Dodge) or darken (Burn). Switch between them above.",
             Tool::Bucket => "Click to flood fill similar pixels. Raise Tolerance for softer edges; respects the selection.",
             Tool::Gradient => "Drag from the foreground color to the background color. Release to apply.",
             Tool::Line => "Drag to draw a line in the foreground color.",
@@ -127,6 +170,7 @@ pub enum MenuId {
     Edit,
     Image,
     Layer,
+    Filter,
     View,
 }
 
@@ -162,6 +206,29 @@ pub enum Dialog {
         before: DocState,
         layer_id: u64,
     },
+    /// Free Transform: live preview of scale / rotation / offset on one layer.
+    Transform {
+        scale_x: f32,
+        scale_y: f32,
+        angle: f32,
+        offset_x: f32,
+        offset_y: f32,
+        before: DocState,
+        layer_id: u64,
+    },
+    /// Canvas Size: grows or shrinks the canvas without scaling the layers.
+    Canvas {
+        width: u32,
+        height: u32,
+        anchor: usize,
+        before: DocState,
+    },
+    /// Stroke (outline) the active selection.
+    Stroke {
+        width: f32,
+        opacity: f32,
+        use_bg: bool,
+    },
     Confirm {
         pending: Pending,
     },
@@ -186,6 +253,13 @@ pub enum Drag {
         shape: SelShape,
         start: (f32, f32),
         current: (f32, f32),
+        /// 0 = replace, 1 = add to the existing selection, 2 = subtract.
+        mode: i8,
+    },
+    Lasso {
+        points: Vec<(f32, f32)>,
+        /// 0 = replace, 1 = add to the existing selection, 2 = subtract.
+        mode: i8,
     },
     Brush {
         layer_id: u64,
@@ -193,6 +267,20 @@ pub enum Drag {
         dirty: Option<IRect>,
         last: (f32, f32),
         erase: bool,
+    },
+    Clone {
+        layer_id: u64,
+        before: RgbaImage,
+        dirty: Option<IRect>,
+        last: (f32, f32),
+        offset: (f32, f32),
+    },
+    DodgeBurn {
+        layer_id: u64,
+        before: RgbaImage,
+        dirty: Option<IRect>,
+        last: (f32, f32),
+        burn: bool,
     },
     Gradient {
         start: (f32, f32),
@@ -227,6 +315,12 @@ pub struct Sable {
     pub text_value: String,
     pub text_size: f32,
     pub eyedrop_bg: bool,
+    /// Clone source position in document coordinates (set with Alt+click).
+    pub clone_src: Option<(f32, f32)>,
+    /// Magic wand: follow connected pixels only (off = select similar everywhere).
+    pub wand_contiguous: bool,
+    /// Dodge / Burn: true = burn (darken), false = dodge (lighten).
+    pub dodge_burn_mode: bool,
 
     // View
     pub zoom: f32,
@@ -288,6 +382,9 @@ impl Sable {
             text_value: "Hello, Sable".into(),
             text_size: 72.0,
             eyedrop_bg: false,
+            clone_src: None,
+            wand_contiguous: true,
+            dodge_burn_mode: false,
             zoom: 1.0,
             fit_mode: true,
             pan: Vec2::ZERO,
@@ -539,7 +636,7 @@ impl Sable {
 
     pub fn select_all(&mut self) {
         let (w, h) = (self.doc.state.width, self.doc.state.height);
-        let new = Some(Selection::new(SelShape::Rect, 0.0, 0.0, w as f32, h as f32, false));
+        let new = Some(Selection::whole(w, h));
         self.set_selection(new, "Select All");
     }
 
@@ -552,16 +649,33 @@ impl Sable {
     }
 
     pub fn invert_selection(&mut self) {
-        let mut sel = self.doc.state.selection.unwrap_or(Selection::new(
-            SelShape::Rect,
-            0.0,
-            0.0,
-            self.doc.state.width as f32,
-            self.doc.state.height as f32,
-            false,
-        ));
-        sel.inverted = !sel.inverted;
-        self.set_selection(Some(sel), "Invert Selection");
+        let Some(sel) = self.doc.state.selection.clone() else {
+            self.set_status("Make a selection first, then invert it");
+            return;
+        };
+        match sel.invert() {
+            Some(inv) => self.set_selection(Some(inv), "Invert Selection"),
+            None => {
+                self.set_status("Inverting that selection leaves nothing selected");
+            }
+        }
+    }
+
+    /// Move through history so that `target` undo steps remain (0 = initial state).
+    pub fn jump_history(&mut self, target: usize) {
+        self.finish_layer_edit();
+        while self.history.undo_len() > target {
+            let before = self.history.undo_len();
+            self.undo();
+            if self.history.undo_len() == before {
+                break;
+            }
+        }
+        while self.history.undo_len() < target && self.history.can_redo() {
+            self.redo();
+        }
+        let label = if target == 0 { "initial state".to_string() } else { format!("step {target}") };
+        self.set_status(format!("History: jumped to {label}"));
     }
 
     fn set_selection(&mut self, new: Option<Selection>, label: &'static str) {
@@ -580,7 +694,8 @@ impl Sable {
 
     pub fn copy_selection(&mut self) {
         let (w, h) = (self.doc.state.width, self.doc.state.height);
-        let rect = match self.doc.state.selection {
+        let sel = self.doc.state.selection.clone();
+        let rect = match &sel {
             Some(s) => s.pixel_bounds(w, h),
             None => IRect::new(0, 0, w, h),
         };
@@ -590,7 +705,6 @@ impl Sable {
         }
         let layer = self.doc.active();
         let mut out = RgbaImage::new(rect.width(), rect.height());
-        let sel = self.doc.state.selection;
         let mut any = false;
         for y in rect.y0..rect.y1 {
             for x in rect.x0..rect.x1 {
@@ -623,7 +737,7 @@ impl Sable {
 
     pub fn clear_selected(&mut self, label: &'static str) {
         let (w, h) = (self.doc.state.width, self.doc.state.height);
-        let Some(sel) = self.doc.state.selection else {
+        let Some(sel) = self.doc.state.selection.clone() else {
             self.set_status("Make a selection first (M), then press Delete to clear it");
             return;
         };
@@ -637,7 +751,7 @@ impl Sable {
         let mut any = false;
         for y in rect.y0..rect.y1 {
             for x in rect.x0..rect.x1 {
-                if sel.contains(x as f32 + 0.5, y as f32 + 0.5) {
+                if sel.inside(x, y) {
                     let p = px.get_pixel_mut(x, y);
                     if p.0[3] != 0 {
                         p.0 = [0, 0, 0, 0];
@@ -690,10 +804,10 @@ impl Sable {
     pub fn apply_instant_filter(&mut self, kind: FilterKind) {
         let before = self.doc.state.clone();
         let idx = self.doc.state.active;
-        let sel = before.selection;
+        let sel = before.selection.clone();
         let px = Arc::make_mut(&mut self.doc.state.layers[idx].pixels);
         crate::filters::apply_with_selection(&kind, px, sel.as_ref());
-        let label = if matches!(kind, FilterKind::Invert) { "Invert" } else { "Desaturate" };
+        let label = kind.title();
         self.commit_snapshot(before, label, true);
         self.set_status(format!("{label} applied to “{}”", self.doc.state.layers[idx].name));
     }
@@ -709,10 +823,10 @@ impl Sable {
     /// Recompute the live preview from the snapshot taken when the dialog opened.
     pub fn preview_filter(&mut self) {
         let Some(Dialog::Filter { kind, before, layer_id }) = &self.dialog else { return };
-        let kind = *kind;
+        let kind = kind.clone();
         let mut state = before.clone();
         let layer_id = *layer_id;
-        let sel = state.selection;
+        let sel = state.selection.clone();
         if let Some(idx) = state.layer_index(layer_id) {
             let px = Arc::make_mut(&mut state.layers[idx].pixels);
             crate::filters::apply_with_selection(&kind, px, sel.as_ref());
@@ -738,6 +852,214 @@ impl Sable {
         // doc.state already holds the previewed result
         self.commit_snapshot(before_state, "Filter", true);
         self.set_status(format!("{title} applied"));
+    }
+
+    // -----------------------------------------------------------------------
+    // Free Transform, Canvas Size, Stroke, Fill
+    // -----------------------------------------------------------------------
+
+    pub fn open_transform_dialog(&mut self) {
+        self.finish_layer_edit();
+        let before = self.doc.state.clone();
+        let layer_id = self.doc.state.active_layer().id;
+        self.dialog = Some(Dialog::Transform {
+            scale_x: 100.0,
+            scale_y: 100.0,
+            angle: 0.0,
+            offset_x: 0.0,
+            offset_y: 0.0,
+            before,
+            layer_id,
+        });
+    }
+
+    /// Recompute the Free Transform live preview from the snapshot taken when the dialog opened.
+    pub fn preview_transform(&mut self) {
+        let Some(Dialog::Transform { scale_x, scale_y, angle, offset_x, offset_y, before, layer_id }) = &self.dialog else {
+            return;
+        };
+        let params = ops::TransformParams {
+            scale_x: *scale_x,
+            scale_y: *scale_y,
+            angle_deg: *angle,
+            offset_x: *offset_x,
+            offset_y: *offset_y,
+        };
+        let mut state = before.clone();
+        let layer_id = *layer_id;
+        if let Some(idx) = state.layer_index(layer_id) {
+            let src = state.layers[idx].pixels.clone();
+            let moved = if params.is_identity() { (*src).clone() } else { ops::transform_layer(&src, &params) };
+            state.layers[idx].pixels = Arc::new(moved);
+            self.doc.state = state;
+            self.cache_rev += 1;
+            self.thumbs_rev += 1;
+        }
+    }
+
+    pub fn cancel_transform(&mut self) {
+        if let Some(Dialog::Transform { before, .. }) = &self.dialog {
+            self.doc.state = before.clone();
+        }
+        self.dialog = None;
+        self.cache_rev += 1;
+        self.thumbs_rev += 1;
+    }
+
+    pub fn apply_transform(&mut self) {
+        let Some(Dialog::Transform { scale_x, scale_y, angle, offset_x, offset_y, before, .. }) = self.dialog.take() else {
+            return;
+        };
+        let params = ops::TransformParams { scale_x, scale_y, angle_deg: angle, offset_x, offset_y };
+        if params.is_identity() {
+            self.doc.state = before;
+            self.cache_rev += 1;
+            self.thumbs_rev += 1;
+            self.set_status("Transform unchanged");
+            return;
+        }
+        self.commit_snapshot(before, "Free Transform", true);
+        self.set_status("Free Transform applied");
+    }
+
+    pub fn open_canvas_dialog(&mut self) {
+        self.finish_layer_edit();
+        let (w, h) = (self.doc.state.width, self.doc.state.height);
+        self.dialog = Some(Dialog::Canvas { width: w, height: h, anchor: 4, before: self.doc.state.clone() });
+    }
+
+    pub fn apply_canvas_size(&mut self) {
+        let Some(Dialog::Canvas { width, height, anchor, before }) = self.dialog.take() else { return };
+        let (nw, nh) = (width.clamp(1, MAX_DIM), height.clamp(1, MAX_DIM));
+        if (nw as u64) * (nh as u64) > MAX_PIXELS {
+            self.set_status("That canvas would exceed the 30 megapixel limit");
+            self.doc.state = before;
+            self.cache_rev += 1;
+            return;
+        }
+        let (ow, oh) = (before.width as i64, before.height as i64);
+        let ax = (anchor % 3) as i64;
+        let ay = (anchor / 3) as i64;
+        let off_x = match ax {
+            0 => 0,
+            1 => (nw as i64 - ow) / 2,
+            _ => nw as i64 - ow,
+        };
+        let off_y = match ay {
+            0 => 0,
+            1 => (nh as i64 - oh) / 2,
+            _ => nh as i64 - oh,
+        };
+        let mut state = before.clone();
+        for layer in &mut state.layers {
+            let mut canvas = RgbaImage::new(nw, nh);
+            image::imageops::overlay(&mut canvas, &*layer.pixels, off_x, off_y);
+            layer.pixels = Arc::new(canvas);
+        }
+        state.width = nw;
+        state.height = nh;
+        state.selection = None;
+        self.doc.state = state;
+        self.commit_snapshot(before, "Canvas Size", true);
+        self.fit_mode = true;
+        self.pan = Vec2::ZERO;
+        self.set_status(format!("Canvas resized to {nw} × {nh}"));
+    }
+
+    /// Fill the current selection (or the whole layer when nothing is selected).
+    pub fn fill_selected(&mut self, color: [u8; 3], label: &'static str) {
+        let before = self.doc.state.clone();
+        let sel = before.selection.clone();
+        let idx = self.doc.state.active;
+        let px = Arc::make_mut(&mut self.doc.state.layers[idx].pixels);
+        match &sel {
+            Some(s) => {
+                let r = s.pixel_bounds(px.width(), px.height());
+                for y in r.y0..r.y1 {
+                    for x in r.x0..r.x1 {
+                        if s.inside(x, y) {
+                            px.put_pixel(x, y, Rgba([color[0], color[1], color[2], 255]));
+                        }
+                    }
+                }
+            }
+            None => {
+                for p in px.pixels_mut() {
+                    p.0 = [color[0], color[1], color[2], 255];
+                }
+            }
+        }
+        self.commit_snapshot(before, label, true);
+        self.set_status(if sel.is_some() {
+            format!("{label}: filled the selection")
+        } else {
+            format!("{label}: filled the whole layer")
+        });
+    }
+
+    pub fn open_stroke_dialog(&mut self) {
+        if self.doc.state.selection.is_none() {
+            self.set_status("Make a selection first, then stroke it");
+            return;
+        }
+        self.finish_layer_edit();
+        self.dialog = Some(Dialog::Stroke { width: 6.0, opacity: 1.0, use_bg: false });
+    }
+
+    /// Quick 2 px foreground outline of the selection (Ctrl+Shift+Enter).
+    pub fn stroke_default(&mut self) {
+        if self.doc.state.selection.is_none() {
+            self.set_status("Make a selection first, then press Ctrl+Shift+Enter to outline it");
+            return;
+        }
+        let before = self.doc.state.clone();
+        let Some(sel) = before.selection.clone() else { return };
+        let color = self.fg;
+        let idx = self.doc.state.active;
+        let px = Arc::make_mut(&mut self.doc.state.layers[idx].pixels);
+        match ops::stroke_selection(px, &sel, 2.0, color, 1.0) {
+            Some(_) => {
+                self.commit_snapshot(before, "Stroke", true);
+                self.set_status("Selection outlined (2 px) — Edit > Stroke Selection for more options");
+            }
+            None => self.set_status("Nothing to stroke"),
+        }
+    }
+
+    pub fn apply_stroke(&mut self) {
+        let Some(Dialog::Stroke { width, opacity, use_bg }) = self.dialog.take() else { return };
+        let before = self.doc.state.clone();
+        let Some(sel) = before.selection.clone() else {
+            self.set_status("Make a selection first, then stroke it");
+            return;
+        };
+        let color = if use_bg { self.bg } else { self.fg };
+        let idx = self.doc.state.active;
+        let px = Arc::make_mut(&mut self.doc.state.layers[idx].pixels);
+        match ops::stroke_selection(px, &sel, width, color, opacity) {
+            Some(_) => {
+                self.commit_snapshot(before, "Stroke", true);
+                self.set_status("Selection outlined");
+            }
+            None => self.set_status("Nothing to stroke"),
+        }
+    }
+
+    pub fn merge_visible(&mut self) {
+        let visible = self.doc.state.layers.iter().filter(|l| l.visible).count();
+        if visible < 2 {
+            self.set_status("Need at least two visible layers to merge");
+            return;
+        }
+        let before = self.doc.state.clone();
+        let composite = self.doc.state.flatten();
+        let mut layers: Vec<Layer> = self.doc.state.layers.iter().filter(|l| !l.visible).cloned().collect();
+        let id = self.doc.alloc_id();
+        layers.push(Layer::new(id, "Merged", composite));
+        self.doc.state.layers = layers;
+        self.doc.state.active = self.doc.state.layers.len() - 1;
+        self.commit_snapshot(before, "Merge Visible", true);
+        self.set_status("Visible layers merged");
     }
 
     pub fn flip_canvas(&mut self, horizontal: bool) {
@@ -775,15 +1097,15 @@ impl Sable {
     }
 
     pub fn crop_to_selection(&mut self) {
-        let Some(sel) = self.doc.state.selection else {
-            self.set_status("Make a rectangular or elliptical selection first, then choose Crop to Selection");
+        let Some(sel) = self.doc.state.selection.clone() else {
+            self.set_status("Make a selection first, then choose Crop to Selection");
             return;
         };
-        if sel.inverted {
-            self.set_status("Crop needs a normal (not inverted) selection");
+        let (w, h) = (self.doc.state.width, self.doc.state.height);
+        if sel.is_full() {
+            self.set_status("The selection already covers the whole canvas");
             return;
         }
-        let (w, h) = (self.doc.state.width, self.doc.state.height);
         let rect = sel.pixel_bounds(w, h);
         if rect.is_empty() || (rect.width() == w && rect.height() == h) {
             self.set_status("The selection already covers the whole canvas");
@@ -1235,13 +1557,15 @@ impl Sable {
         }
     }
 
-    fn begin_primary(&mut self, pointer: Pos2, alt_down: bool, _shift_down: bool) {
+    fn begin_primary(&mut self, pointer: Pos2, alt_down: bool, shift_down: bool) {
         let raw = self.screen_to_doc_unclamped(pointer);
         let (w, h) = (self.doc.state.width, self.doc.state.height);
         let inside = raw.0 >= 0.0 && raw.1 >= 0.0 && raw.0 < w as f32 && raw.1 < h as f32;
         let clamped = (raw.0.clamp(0.0, w as f32), raw.1.clamp(0.0, h as f32));
         let idx = self.doc.state.active.min(self.doc.state.layers.len() - 1);
         let layer_id = self.doc.state.layers[idx].id;
+        // 0 = replace, 1 = add to selection, 2 = subtract from selection.
+        let sel_mode: i8 = if shift_down { 1 } else if alt_down { 2 } else { 0 };
 
         match self.tool {
             Tool::Move => {
@@ -1251,12 +1575,37 @@ impl Sable {
             }
             Tool::RectSelect | Tool::EllipseSelect => {
                 let shape = if self.tool == Tool::RectSelect { SelShape::Rect } else { SelShape::Ellipse };
-                self.drag = Some(Drag::Select { shape, start: clamped, current: clamped });
+                self.drag = Some(Drag::Select { shape, start: clamped, current: clamped, mode: sel_mode });
+            }
+            Tool::Lasso => {
+                self.drag = Some(Drag::Lasso { points: vec![clamped], mode: sel_mode });
+            }
+            Tool::MagicWand => {
+                if !inside {
+                    self.set_status("Click inside the canvas to select similar pixels");
+                    return;
+                }
+                let tol = self.tolerance;
+                let contiguous = self.wand_contiguous;
+                let pixels = self.doc.state.layers[idx].pixels.clone();
+                let start = (raw.0.floor() as u32, raw.1.floor() as u32);
+                let Some(mask) = ops::magic_wand_mask(&pixels, start, tol, contiguous) else { return };
+                let new = Selection::from_mask(mask, w, h);
+                let current = self.doc.state.selection.clone();
+                let combined = combine_selection(current, new, sel_mode);
+                match &combined {
+                    Some(s) => {
+                        let msg = format!("Magic Wand selected {} px — Shift adds, Alt subtracts, Ctrl+D deselects", s.count());
+                        self.set_selection(combined, "Magic Wand");
+                        self.set_status(msg);
+                    }
+                    None => self.set_status("Magic Wand: nothing selected there"),
+                }
             }
             Tool::Brush | Tool::Eraser => {
                 let erase = self.tool == Tool::Eraser;
                 let before = (*self.doc.state.layers[idx].pixels).clone();
-                let sel = self.doc.state.selection;
+                let sel = self.doc.state.selection.clone();
                 let radius = self.brush_size * 0.5;
                 let color = self.fg;
                 let hardness = self.hardness;
@@ -1269,12 +1618,54 @@ impl Sable {
                 }
                 self.drag = Some(Drag::Brush { layer_id, before, dirty, last: raw, erase });
             }
+            Tool::CloneStamp => {
+                if alt_down {
+                    let Some((px_x, px_y)) = self.doc_pixel_at(pointer) else { return };
+                    let src = (px_x as f32 + 0.5, px_y as f32 + 0.5);
+                    self.clone_src = Some(src);
+                    self.set_status(format!("Clone source set at {:.0}, {:.0} — now paint where it should be copied to", src.0, src.1));
+                    self.drag = Some(Drag::Eyedrop);
+                    return;
+                }
+                let Some(src) = self.clone_src else {
+                    self.set_status("Alt+click on the canvas first to set the clone source, then paint");
+                    return;
+                };
+                let offset = (src.0 - clamped.0, src.1 - clamped.1);
+                let before = (*self.doc.state.layers[idx].pixels).clone();
+                let sel = self.doc.state.selection.clone();
+                let radius = self.brush_size * 0.5;
+                let hardness = self.hardness;
+                let opacity = self.brush_opacity;
+                let layer = &mut self.doc.state.layers[idx];
+                let px = Arc::make_mut(&mut layer.pixels);
+                let dirty = ops::clone_stamp(px, &before, raw.0, raw.1, offset, radius, hardness, opacity, sel.as_ref());
+                if let Some(r) = dirty {
+                    self.partial_update(r);
+                }
+                self.drag = Some(Drag::Clone { layer_id, before, dirty, last: raw, offset });
+            }
+            Tool::DodgeBurn => {
+                let burn = self.dodge_burn_mode;
+                let before = (*self.doc.state.layers[idx].pixels).clone();
+                let sel = self.doc.state.selection.clone();
+                let radius = self.brush_size * 0.5;
+                let hardness = self.hardness;
+                let opacity = self.brush_opacity;
+                let layer = &mut self.doc.state.layers[idx];
+                let px = Arc::make_mut(&mut layer.pixels);
+                let dirty = ops::dodge_burn_stamp(px, raw.0, raw.1, radius, hardness, opacity, burn, sel.as_ref());
+                if let Some(r) = dirty {
+                    self.partial_update(r);
+                }
+                self.drag = Some(Drag::DodgeBurn { layer_id, before, dirty, last: raw, burn });
+            }
             Tool::Bucket => {
                 if !inside {
                     return;
                 }
                 let before = self.doc.state.clone();
-                let sel = self.doc.state.selection;
+                let sel = self.doc.state.selection.clone();
                 let color = self.fg;
                 let tol = self.tolerance;
                 let layer = &mut self.doc.state.layers[idx];
@@ -1314,7 +1705,6 @@ impl Sable {
                 self.drag = Some(Drag::Pan);
             }
         }
-        let _ = layer_id;
     }
 
     fn sample_at(&mut self, pointer: Pos2, slot: ColorSlot) {
@@ -1368,7 +1758,7 @@ impl Sable {
         let cur_raw = self.screen_to_doc_unclamped(pointer);
         let (w, h) = (self.doc.state.width, self.doc.state.height);
         let cur_clamped = (cur_raw.0.clamp(0.0, w as f32), cur_raw.1.clamp(0.0, h as f32));
-        let sel = self.doc.state.selection;
+        let sel = self.doc.state.selection.clone();
         let sampled = self.doc_pixel_at(pointer).map(|(x, y)| {
             let idx = self.doc.state.active;
             let p = self.doc.state.layers[idx].pixels.get_pixel(x, y).0;
@@ -1397,6 +1787,12 @@ impl Sable {
             Drag::Select { current, .. } => {
                 *current = cur_clamped;
             }
+            Drag::Lasso { points, .. } => {
+                let last = points.last().copied().unwrap_or(cur_clamped);
+                if (cur_clamped.0 - last.0).hypot(cur_clamped.1 - last.1) >= 1.5 && points.len() < 20_000 {
+                    points.push(cur_clamped);
+                }
+            }
             Drag::Brush { layer_id, dirty, last, erase, .. } => {
                 if (cur_raw.0 - last.0).abs() < 0.02 && (cur_raw.1 - last.1).abs() < 0.02 {
                     return;
@@ -1411,6 +1807,40 @@ impl Sable {
                 let layer = &mut self.doc.state.layers[i];
                 let px = Arc::make_mut(&mut layer.pixels);
                 if let Some(r) = ops::paint_line(px, from, cur_raw, radius, hardness, color, opacity, *erase, sel.as_ref()) {
+                    *dirty = Some(IRect::union(*dirty, r));
+                    *dirty_update = Some(r);
+                }
+            }
+            Drag::Clone { layer_id, before, dirty, last, offset } => {
+                if (cur_raw.0 - last.0).abs() < 0.02 && (cur_raw.1 - last.1).abs() < 0.02 {
+                    return;
+                }
+                let from = *last;
+                *last = cur_raw;
+                let Some(i) = self.doc.state.layer_index(*layer_id) else { return };
+                let radius = self.brush_size * 0.5;
+                let hardness = self.hardness;
+                let opacity = self.brush_opacity;
+                let layer = &mut self.doc.state.layers[i];
+                let px = Arc::make_mut(&mut layer.pixels);
+                if let Some(r) = ops::clone_line(px, before, from, cur_raw, *offset, radius, hardness, opacity, sel.as_ref()) {
+                    *dirty = Some(IRect::union(*dirty, r));
+                    *dirty_update = Some(r);
+                }
+            }
+            Drag::DodgeBurn { layer_id, dirty, last, burn, .. } => {
+                if (cur_raw.0 - last.0).abs() < 0.02 && (cur_raw.1 - last.1).abs() < 0.02 {
+                    return;
+                }
+                let from = *last;
+                *last = cur_raw;
+                let Some(i) = self.doc.state.layer_index(*layer_id) else { return };
+                let radius = self.brush_size * 0.5;
+                let hardness = self.hardness;
+                let opacity = self.brush_opacity;
+                let layer = &mut self.doc.state.layers[i];
+                let px = Arc::make_mut(&mut layer.pixels);
+                if let Some(r) = ops::dodge_burn_line(px, from, cur_raw, radius, hardness, opacity, *burn, sel.as_ref()) {
                     *dirty = Some(IRect::union(*dirty, r));
                     *dirty_update = Some(r);
                 }
@@ -1445,27 +1875,42 @@ impl Sable {
                     self.set_status(format!("Layer moved by {}, {} px", accum.0, accum.1));
                 }
             }
-            Drag::Select { shape, start, current } => {
+            Drag::Select { shape, start, current, mode } => {
                 let (w, h) = (self.doc.state.width, self.doc.state.height);
-                let new = Selection::from_drag(shape, start, current, w, h);
-                let sel = if new.is_tiny() { None } else { Some(new) };
-                let before = self.doc.state.clone();
-                if before.selection != sel {
-                    self.doc.state.selection = sel;
-                    self.commit_snapshot(before, "Selection", false);
-                    match sel {
-                        Some(s) => self.set_status(format!(
-                            "Selected {} × {} px — filters, brush, bucket and Move respect the selection",
-                            (s.x1 - s.x0).round(),
-                            (s.y1 - s.y0).round()
-                        )),
-                        None => self.set_status("Deselected"),
-                    }
+                let tiny = (current.0 - start.0).abs() < 1.5 || (current.1 - start.1).abs() < 1.5;
+                if tiny && mode == 0 {
+                    // A plain click with a marquee tool clears the selection.
+                    self.commit_new_selection(None, "Selection");
+                } else if !tiny {
+                    let new = match shape {
+                        SelShape::Rect => Selection::rect(start.0, start.1, current.0, current.1, w, h),
+                        SelShape::Ellipse => Selection::ellipse(start.0, start.1, current.0, current.1, w, h),
+                    };
+                    let combined = combine_selection(self.doc.state.selection.clone(), new, mode);
+                    self.commit_new_selection(combined, "Selection");
+                }
+            }
+            Drag::Lasso { points, mode } => {
+                let (w, h) = (self.doc.state.width, self.doc.state.height);
+                let new = Selection::polygon(&points, w, h);
+                if mode == 0 || new.is_some() {
+                    let combined = combine_selection(self.doc.state.selection.clone(), new, mode);
+                    self.commit_new_selection(combined, "Lasso Selection");
                 }
             }
             Drag::Brush { layer_id, before, dirty, erase, .. } => {
                 if let Some(rect) = dirty {
                     self.commit_pixels(layer_id, rect, &before, if erase { "Eraser" } else { "Brush" });
+                }
+            }
+            Drag::Clone { layer_id, before, dirty, .. } => {
+                if let Some(rect) = dirty {
+                    self.commit_pixels(layer_id, rect, &before, "Clone Stamp");
+                }
+            }
+            Drag::DodgeBurn { layer_id, before, dirty, burn, .. } => {
+                if let Some(rect) = dirty {
+                    self.commit_pixels(layer_id, rect, &before, if burn { "Burn" } else { "Dodge" });
                 }
             }
             Drag::Gradient { start, current } => {
@@ -1481,7 +1926,7 @@ impl Sable {
                 let fg = self.fg;
                 let bg = self.bg;
                 let opacity = self.brush_opacity;
-                let sel = before.selection;
+                let sel = before.selection.clone();
                 let layer = &mut self.doc.state.layers[idx];
                 let px = Arc::make_mut(&mut layer.pixels);
                 if ops::gradient(px, sel.as_ref(), start, current, fg, bg, opacity).is_some() {
@@ -1497,7 +1942,7 @@ impl Sable {
                 let before = self.doc.state.clone();
                 let color = self.fg;
                 let opacity = self.brush_opacity;
-                let sel = before.selection;
+                let sel = before.selection.clone();
                 let fill = self.shape_fill;
                 let width = self.shape_width.max(1.0);
                 let layer = &mut self.doc.state.layers[idx];
@@ -1515,6 +1960,35 @@ impl Sable {
         }
     }
 
+    fn commit_new_selection(&mut self, new: Option<Selection>, label: &'static str) {
+        let before = self.doc.state.clone();
+        if before.selection != new {
+            let msg = match &new {
+                Some(s) => format!(
+                    "Selected {} px — filters, brush, bucket, Move and Stroke respect the selection",
+                    s.count()
+                ),
+                None => "Deselected".to_string(),
+            };
+            self.doc.state.selection = new;
+            self.commit_snapshot(before, label, false);
+            self.set_status(msg);
+        }
+    }
+}
+
+/// Combine a freshly drawn selection with the existing one: `mode` 0 replaces,
+/// 1 adds (Shift) and 2 subtracts (Alt). With nothing selected before, adding
+/// or subtracting simply yields the new shape.
+fn combine_selection(current: Option<Selection>, new: Option<Selection>, mode: i8) -> Option<Selection> {
+    match (current, new, mode) {
+        (Some(cur), Some(n), 1) => cur.combine(&n, true),
+        (Some(cur), Some(n), 2) => cur.combine(&n, false),
+        (None, Some(n), _) => Some(n),
+        (Some(cur), None, _) => Some(cur),
+        (None, None, _) => None,
+        (_, Some(n), _) => Some(n),
+    }
 }
 
 fn load_system_font() -> Option<FontArc> {
@@ -1547,3 +2021,52 @@ pub fn ui_color_hex(c: Color32) -> String {
 
 #[allow(dead_code)]
 fn _keep(_: Rgba<u8>) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect(x0: f32, y0: f32, x1: f32, y1: f32) -> Selection {
+        Selection::rect(x0, y0, x1, y1, 20, 20).unwrap()
+    }
+
+    #[test]
+    fn tool_metadata_is_complete() {
+        let mut icons = std::collections::HashSet::new();
+        let mut names = std::collections::HashSet::new();
+        for t in Tool::ALL {
+            assert!(!t.name().is_empty());
+            assert!(!t.shortcut().is_empty());
+            assert!(!t.hint(false).is_empty());
+            assert!(icons.insert(t.icon() as usize), "duplicate icon for {}", t.name());
+            assert!(names.insert(t.name()), "duplicate name {}", t.name());
+        }
+        assert_eq!(Tool::ALL.len(), 18);
+    }
+
+    #[test]
+    fn combine_selection_replace_add_subtract() {
+        let a = rect(0.0, 0.0, 10.0, 10.0);
+        let b = rect(5.0, 5.0, 15.0, 15.0);
+        // Replace: only b (or nothing when the drag was tiny).
+        let replaced = combine_selection(Some(a.clone()), Some(b.clone()), 0);
+        assert_eq!(replaced.unwrap().count(), 100);
+        // Add: union of both squares.
+        let added = combine_selection(Some(a.clone()), Some(b.clone()), 1).unwrap();
+        assert_eq!(added.count(), 175);
+        assert!(added.inside(1, 1) && added.inside(14, 14) && added.inside(7, 7));
+        // Subtract: a minus the overlap.
+        let sub = combine_selection(Some(a.clone()), Some(b.clone()), 2).unwrap();
+        assert_eq!(sub.count(), 75);
+        assert!(!sub.inside(7, 7) && sub.inside(1, 1));
+        // With nothing selected before, add / subtract both yield the new shape.
+        assert_eq!(combine_selection(None, Some(b.clone()), 1).unwrap().count(), 100);
+        assert_eq!(combine_selection(None, Some(b.clone()), 2).unwrap().count(), 100);
+        // A tiny add / subtract drag leaves the previous selection alone.
+        assert_eq!(combine_selection(Some(a.clone()), None, 1).unwrap().count(), 100);
+        assert_eq!(combine_selection(Some(a), None, 2).unwrap().count(), 100);
+        // Subtracting everything leaves nothing selected.
+        let full = Selection::whole(20, 20);
+        assert!(combine_selection(Some(full), Some(Selection::whole(20, 20)), 2).is_none());
+    }
+}

@@ -9,6 +9,10 @@ pub enum Icon {
     Move,
     SelectRect,
     SelectEllipse,
+    Lasso,
+    Wand,
+    CloneStamp,
+    DodgeBurn,
     Brush,
     Eraser,
     Bucket,
@@ -123,6 +127,43 @@ pub fn paint_icon(p: &Painter, rect: Rect, icon: Icon, color: Color32, weight: f
                 let a1 = a0 + 0.65 / dashes as f32 * std::f32::consts::TAU;
                 let pts = arc_pts(pt(0.5, 0.5), 0.33 * s, 0.3 * s, a0, a1, 3);
                 line(pts);
+            }
+        }
+        Icon::Lasso => {
+            // A loose loop with a little dangling tail.
+            let loop_pts = arc_pts(pt(0.5, 0.42), 0.30 * s, 0.22 * s, 0.55, 5.75, 18);
+            line(loop_pts);
+            line(vec![pt(0.31, 0.6), pt(0.27, 0.74), pt(0.36, 0.84)]);
+            dot(0.37, 0.85, 0.045);
+        }
+        Icon::Wand => {
+            line(vec![pt(0.2, 0.82), pt(0.62, 0.4)]);
+            line(vec![pt(0.55, 0.33), pt(0.69, 0.47)]);
+            // Sparkles around the tip.
+            let spark = |cx: f32, cy: f32, r: f32| {
+                line(vec![pt(cx - r, cy), pt(cx + r, cy)]);
+                line(vec![pt(cx, cy - r), pt(cx, cy + r)]);
+            };
+            spark(0.76, 0.26, 0.11);
+            spark(0.84, 0.52, 0.06);
+            spark(0.52, 0.18, 0.055);
+        }
+        Icon::CloneStamp => {
+            // Rubber stamp: knob, neck and base.
+            circle_stroke(0.5, 0.28, 0.1, weight);
+            line(vec![pt(0.42, 0.38), pt(0.38, 0.58)]);
+            line(vec![pt(0.58, 0.38), pt(0.62, 0.58)]);
+            rrect_stroke(0.2, 0.58, 0.8, 0.78, 0.06, weight);
+            line(vec![pt(0.3, 0.86), pt(0.7, 0.86)]);
+        }
+        Icon::DodgeBurn => {
+            // Sun-like tonal dial.
+            circle_stroke(0.5, 0.5, 0.15, weight);
+            for k in 0..8 {
+                let a = k as f32 / 8.0 * std::f32::consts::TAU + 0.39;
+                let d = vec2(a.cos(), a.sin());
+                let c = pt(0.5, 0.5);
+                line(vec![c + d * 0.24 * s, c + d * 0.34 * s]);
             }
         }
         Icon::Brush => {

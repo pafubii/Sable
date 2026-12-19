@@ -1,5 +1,6 @@
-//! Small platform-specific touches (rounded window corners, dark frame on
-//! Windows 11, and a starting window size that always fits the screen).
+//! Small platform-specific touches: a dark standard Windows title bar (with
+//! the normal minimise / maximise / close buttons) and a starting window size
+//! that always fits the screen.
 
 /// Choose a comfortable starting window size. [`fit_window`] refines this once
 /// egui knows the real scale factor, so this only needs to be a sane default.

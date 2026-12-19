@@ -260,73 +260,298 @@ pub enum SelShape {
     Ellipse,
 }
 
-/// A rectangular or elliptical selection, optionally inverted.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// A pixel-mask selection with a cached outline. Rectangular, elliptical,
+/// lasso and magic-wand selections all share this representation, so every
+/// tool, filter and history snapshot can treat them the same way.
+#[derive(Clone, Debug)]
 pub struct Selection {
-    pub shape: SelShape,
-    pub x0: f32,
-    pub y0: f32,
-    pub x1: f32,
-    pub y1: f32,
-    pub inverted: bool,
+    w: u32,
+    h: u32,
+    bounds: IRect,
+    mask: Arc<Vec<u8>>,
+    count: u64,
+    outline: Arc<Vec<[(f32, f32); 2]>>,
+}
+
+impl PartialEq for Selection {
+    fn eq(&self, other: &Self) -> bool {
+        self.w == other.w && self.h == other.h && self.bounds == other.bounds && Arc::ptr_eq(&self.mask, &other.mask)
+    }
+}
+
+const MAX_OUTLINE_SEGMENTS: usize = 60_000;
+
+/// Trace the boundary of a mask as axis-aligned segments. Horizontal runs are
+/// merged so a rectangular selection is just four segments.
+fn outline_segments(bounds: IRect, bm: &[u8]) -> Vec<[(f32, f32); 2]> {
+    let bw = bounds.width() as i64;
+    let bh = bounds.height() as i64;
+    let bx = bounds.x0 as i64;
+    let by = bounds.y0 as i64;
+    let inside = |x: i64, y: i64| -> bool {
+        let lx = x - bx;
+        let ly = y - by;
+        lx >= 0 && ly >= 0 && lx < bw && ly < bh && bm[(ly * bw + lx) as usize] != 0
+    };
+    let mut segs = Vec::new();
+    for y in by..=by + bh {
+        let mut run: Option<i64> = None;
+        for x in bx..=bx + bw {
+            let diff = x < bx + bw && inside(x, y - 1) != inside(x, y);
+            match (diff, run) {
+                (true, None) => run = Some(x),
+                (false, Some(s)) => {
+                    segs.push([(s as f32, y as f32), (x as f32, y as f32)]);
+                    run = None;
+                    if segs.len() >= MAX_OUTLINE_SEGMENTS {
+                        return segs;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    for x in bx..=bx + bw {
+        let mut run: Option<i64> = None;
+        for y in by..=by + bh {
+            let diff = y < by + bh && inside(x - 1, y) != inside(x, y);
+            match (diff, run) {
+                (true, None) => run = Some(y),
+                (false, Some(s)) => {
+                    segs.push([(x as f32, s as f32), (x as f32, y as f32)]);
+                    run = None;
+                    if segs.len() >= MAX_OUTLINE_SEGMENTS {
+                        return segs;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    segs
+}
+
+fn union_rect(a: IRect, b: IRect) -> IRect {
+    IRect::new(a.x0.min(b.x0), a.y0.min(b.y0), a.x1.max(b.x1), a.y1.max(b.y1))
 }
 
 impl Selection {
-    pub fn new(shape: SelShape, xa: f32, ya: f32, xb: f32, yb: f32, inverted: bool) -> Self {
-        Self {
-            shape,
-            x0: xa.min(xb),
-            y0: ya.min(yb),
-            x1: xa.max(xb),
-            y1: ya.max(yb),
-            inverted,
+    fn from_bounds_mask(w: u32, h: u32, bounds: IRect, mask: Vec<u8>) -> Option<Self> {
+        let bounds = bounds.intersect(&IRect::new(0, 0, w, h))?;
+        if mask.len() != bounds.area() as usize {
+            return None;
         }
+        let count = mask.iter().filter(|b| **b != 0).count() as u64;
+        if count == 0 {
+            return None;
+        }
+        let outline = outline_segments(bounds, &mask);
+        Some(Self { w, h, bounds, mask: Arc::new(mask), count, outline: Arc::new(outline) })
     }
 
-    pub fn from_drag(shape: SelShape, a: (f32, f32), b: (f32, f32), w: u32, h: u32) -> Self {
-        let cx = |v: f32| v.clamp(0.0, w as f32);
-        let cy = |v: f32| v.clamp(0.0, h as f32);
-        Self::new(shape, cx(a.0), cy(a.1), cx(b.0), cy(b.1), false)
+    fn from_full(w: u32, h: u32, full: Vec<u8>) -> Option<Self> {
+        if full.len() != (w as usize) * (h as usize) {
+            return None;
+        }
+        let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0u32, 0u32);
+        for y in 0..h {
+            let row = y as usize * w as usize;
+            for x in 0..w {
+                if full[row + x as usize] != 0 {
+                    x0 = x0.min(x);
+                    y0 = y0.min(y);
+                    x1 = x1.max(x + 1);
+                    y1 = y1.max(y + 1);
+                }
+            }
+        }
+        if x1 <= x0 || y1 <= y0 {
+            return None;
+        }
+        let bounds = IRect::new(x0, y0, x1, y1);
+        let mut mask = Vec::with_capacity(bounds.area() as usize);
+        for y in y0..y1 {
+            let row = y as usize * w as usize;
+            mask.extend_from_slice(&full[row + x0 as usize..row + x1 as usize]);
+        }
+        Self::from_bounds_mask(w, h, bounds, mask)
     }
 
-    pub fn is_tiny(&self) -> bool {
-        !self.inverted && ((self.x1 - self.x0) < 1.5 || (self.y1 - self.y0) < 1.5)
+    /// Rectangular selection from two opposite corners (clamped to the canvas).
+    pub fn rect(xa: f32, ya: f32, xb: f32, yb: f32, w: u32, h: u32) -> Option<Self> {
+        let r = IRect::from_f32_clamped(xa, ya, xb, yb, w, h);
+        if r.is_empty() {
+            return None;
+        }
+        Self::from_bounds_mask(w, h, r, vec![1u8; r.area() as usize])
+    }
+
+    /// Elliptical selection inscribed in the float rectangle.
+    pub fn ellipse(xa: f32, ya: f32, xb: f32, yb: f32, w: u32, h: u32) -> Option<Self> {
+        let r = IRect::from_f32_clamped(xa, ya, xb, yb, w, h);
+        if r.is_empty() {
+            return None;
+        }
+        let (x0, x1) = (xa.min(xb), xa.max(xb));
+        let (y0, y1) = (ya.min(yb), ya.max(yb));
+        let cx = (x0 + x1) * 0.5;
+        let cy = (y0 + y1) * 0.5;
+        let rx = ((x1 - x0) * 0.5).max(1e-4);
+        let ry = ((y1 - y0) * 0.5).max(1e-4);
+        let mut mask = vec![0u8; r.area() as usize];
+        for y in r.y0..r.y1 {
+            for x in r.x0..r.x1 {
+                let dx = (x as f32 + 0.5 - cx) / rx;
+                let dy = (y as f32 + 0.5 - cy) / ry;
+                if dx * dx + dy * dy <= 1.0 {
+                    mask[((y - r.y0) * r.width() + (x - r.x0)) as usize] = 1;
+                }
+            }
+        }
+        Self::from_bounds_mask(w, h, r, mask)
+    }
+
+    /// Free-form polygon selection (even-odd rule) used by the Lasso tool.
+    pub fn polygon(points: &[(f32, f32)], w: u32, h: u32) -> Option<Self> {
+        if points.len() < 3 {
+            return None;
+        }
+        let (mut min_x, mut min_y, mut max_x, mut max_y) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        for &(x, y) in points {
+            min_x = min_x.min(x);
+            min_y = min_y.min(y);
+            max_x = max_x.max(x);
+            max_y = max_y.max(y);
+        }
+        let r = IRect::from_f32_clamped(min_x, min_y, max_x, max_y, w, h);
+        if r.is_empty() {
+            return None;
+        }
+        let mut mask = vec![0u8; r.area() as usize];
+        let n = points.len();
+        for y in r.y0..r.y1 {
+            let py = y as f32 + 0.5;
+            for x in r.x0..r.x1 {
+                let px = x as f32 + 0.5;
+                let mut inside = false;
+                let mut j = n - 1;
+                for i in 0..n {
+                    let (xi, yi) = points[i];
+                    let (xj, yj) = points[j];
+                    if (yi > py) != (yj > py) {
+                        let x_int = (xj - xi) * (py - yi) / (yj - yi) + xi;
+                        if px < x_int {
+                            inside = !inside;
+                        }
+                    }
+                    j = i;
+                }
+                if inside {
+                    mask[((y - r.y0) * r.width() + (x - r.x0)) as usize] = 1;
+                }
+            }
+        }
+        Self::from_bounds_mask(w, h, r, mask)
+    }
+
+    /// Build from a document-sized mask where non-zero bytes are selected.
+    pub fn from_mask(full: Vec<u8>, w: u32, h: u32) -> Option<Self> {
+        Self::from_full(w, h, full)
+    }
+
+    /// A selection covering the entire canvas.
+    pub fn whole(w: u32, h: u32) -> Self {
+        Self::from_bounds_mask(w, h, IRect::new(0, 0, w, h), vec![1u8; (w as usize) * (h as usize)])
+            .expect("a canvas has at least one pixel")
+    }
+
+    pub fn width(&self) -> u32 {
+        self.w
+    }
+
+    pub fn height(&self) -> u32 {
+        self.h
+    }
+
+    pub fn bounds(&self) -> IRect {
+        self.bounds
+    }
+
+    pub fn outline(&self) -> &[[(f32, f32); 2]] {
+        &self.outline
+    }
+
+    pub fn count(&self) -> u64 {
+        self.count
+    }
+
+    pub fn is_full(&self) -> bool {
+        self.count == self.w as u64 * self.h as u64
+    }
+
+    #[inline]
+    pub fn inside(&self, x: u32, y: u32) -> bool {
+        let b = &self.bounds;
+        if x < b.x0 || y < b.y0 || x >= b.x1 || y >= b.y1 {
+            return false;
+        }
+        self.mask[((y - b.y0) * b.width() + (x - b.x0)) as usize] != 0
     }
 
     pub fn contains(&self, x: f32, y: f32) -> bool {
-        let inside = match self.shape {
-            SelShape::Rect => x >= self.x0 && x < self.x1 && y >= self.y0 && y < self.y1,
-            SelShape::Ellipse => {
-                if x < self.x0 || x >= self.x1 || y < self.y0 || y >= self.y1 {
-                    false
-                } else {
-                    let cx = (self.x0 + self.x1) * 0.5;
-                    let cy = (self.y0 + self.y1) * 0.5;
-                    let rx = ((self.x1 - self.x0) * 0.5).max(1e-4);
-                    let ry = ((self.y1 - self.y0) * 0.5).max(1e-4);
-                    let dx = (x - cx) / rx;
-                    let dy = (y - cy) / ry;
-                    dx * dx + dy * dy <= 1.0
-                }
-            }
-        };
-        inside != self.inverted
+        if x < 0.0 || y < 0.0 {
+            return false;
+        }
+        self.inside(x.floor() as u32, y.floor() as u32)
     }
 
     /// Pixel bounds touched by the selection.
-    pub fn pixel_bounds(&self, w: u32, h: u32) -> IRect {
-        if self.inverted {
-            IRect::new(0, 0, w, h)
-        } else {
-            IRect::from_f32_clamped(self.x0, self.y0, self.x1, self.y1, w, h)
+    pub fn pixel_bounds(&self, _w: u32, _h: u32) -> IRect {
+        self.bounds
+    }
+
+    /// Everything that is not selected.
+    pub fn invert(&self) -> Option<Self> {
+        let (w, h) = (self.w, self.h);
+        let mut full = vec![1u8; w as usize * h as usize];
+        for y in self.bounds.y0..self.bounds.y1 {
+            let row = y as usize * w as usize;
+            for x in self.bounds.x0..self.bounds.x1 {
+                if self.inside(x, y) {
+                    full[row + x as usize] = 0;
+                }
+            }
         }
+        Self::from_full(w, h, full)
+    }
+
+    /// Combine with another selection of the same document: union when `add`
+    /// is true, otherwise subtract `other` from this selection.
+    pub fn combine(&self, other: &Selection, add: bool) -> Option<Self> {
+        if self.w != other.w || self.h != other.h {
+            return None;
+        }
+        let union = union_rect(self.bounds, other.bounds);
+        let bw = union.width() as usize;
+        let mut mask = vec![0u8; bw * union.height() as usize];
+        for y in union.y0..union.y1 {
+            for x in union.x0..union.x1 {
+                let a = self.inside(x, y);
+                let b = other.inside(x, y);
+                let keep = if add { a || b } else { a && !b };
+                if keep {
+                    mask[(y - union.y0) as usize * bw + (x - union.x0) as usize] = 1;
+                }
+            }
+        }
+        Self::from_bounds_mask(self.w, self.h, union, mask)
     }
 }
 
 #[inline]
 pub fn selected(sel: Option<&Selection>, x: u32, y: u32) -> bool {
     match sel {
-        Some(s) => s.contains(x as f32 + 0.5, y as f32 + 0.5),
+        Some(s) => s.inside(x, y),
         None => true,
     }
 }
@@ -553,6 +778,24 @@ impl History {
     pub fn push_undo(&mut self, edit: Edit) {
         self.undo.push(edit);
     }
+
+    pub fn undo_len(&self) -> usize {
+        self.undo.len()
+    }
+
+    pub fn redo_len(&self) -> usize {
+        self.redo.len()
+    }
+
+    /// Labels of the undo stack, oldest first.
+    pub fn undo_labels(&self) -> Vec<&'static str> {
+        self.undo.iter().map(Edit::label).collect()
+    }
+
+    /// Labels of the redo stack, next redo first.
+    pub fn redo_labels(&self) -> Vec<&'static str> {
+        self.redo.iter().rev().map(Edit::label).collect()
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -666,17 +909,40 @@ mod tests {
 
     #[test]
     fn selection_inversion() {
-        let s = Selection::new(SelShape::Rect, 2.0, 2.0, 4.0, 4.0, true);
+        let s = Selection::rect(2.0, 2.0, 4.0, 4.0, 10, 10).unwrap().invert().unwrap();
         assert!(!s.contains(3.2, 3.2));
         assert!(s.contains(0.5, 0.5));
         assert_eq!(s.pixel_bounds(10, 10), IRect::new(0, 0, 10, 10));
+        assert_eq!(s.count(), 96);
     }
 
     #[test]
     fn ellipse_selection_contains() {
-        let s = Selection::new(SelShape::Ellipse, 0.0, 0.0, 10.0, 10.0, false);
+        let s = Selection::ellipse(0.0, 0.0, 10.0, 10.0, 10, 10).unwrap();
         assert!(s.contains(5.0, 5.0));
         assert!(!s.contains(0.5, 0.5));
+    }
+
+    #[test]
+    fn rect_selection_outline_is_four_segments() {
+        let s = Selection::rect(2.0, 3.0, 6.0, 8.0, 16, 16).unwrap();
+        assert_eq!(s.outline().len(), 4);
+        assert_eq!(s.bounds(), IRect::new(2, 3, 6, 8));
+    }
+
+    #[test]
+    fn polygon_selection_and_combine() {
+        // Right triangle (0,0)-(10,0)-(0,10): covers roughly half of a 10x10 box.
+        let tri = Selection::polygon(&[(0.0, 0.0), (10.0, 0.0), (0.0, 10.0)], 10, 10).unwrap();
+        assert!(tri.inside(1, 1));
+        assert!(!tri.inside(9, 9));
+        assert!(tri.count() > 40 && tri.count() < 60, "count {}", tri.count());
+        let rect = Selection::rect(0.0, 0.0, 5.0, 5.0, 10, 10).unwrap();
+        let added = tri.combine(&rect, true).unwrap();
+        assert!(added.inside(9, 9) == false && added.inside(1, 1));
+        let sub = tri.combine(&rect, false).unwrap();
+        assert!(!sub.inside(1, 1));
+        assert!(sub.inside(6, 1));
     }
 
     #[test]

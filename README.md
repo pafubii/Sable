@@ -1,9 +1,9 @@
 # Sable
 
 A lightweight, monochrome desktop image editor written in Rust. Soft rounded
-panels, monochrome traffic-light window controls and a single white accent give
-it the feel of a native macOS creative app, while the whole UI stays strictly
-black, white and grey.
+panels and a single white accent give it the feel of a native creative app,
+while the whole UI stays strictly black, white and grey. It uses the standard
+Windows title bar, so minimise, maximise, snap and close work the usual way.
 
 ![Sable](docs/screenshot.png)
 
@@ -32,8 +32,12 @@ target\release\sable.exe
 | Tool | Key | Notes |
 | --- | --- | --- |
 | Move | `V` | Drags the active layer; arrow keys nudge by 1 px (`Shift` = 10 px) |
-| Rectangular / Elliptical marquee | `M` / `Shift+M` | Drag to select; selections clip brush, eraser, bucket, gradient, shapes and filters |
+| Rectangular / Elliptical marquee | `M` / `Shift+M` | Drag to select; `Shift` adds to the selection, `Alt` subtracts, a plain click deselects |
+| Lasso | `L` | Freehand selection; `Shift` adds, `Alt` subtracts |
+| Magic Wand | `W` | Click to select similar pixels; tolerance, Contiguous or Global mode, `Shift` adds, `Alt` subtracts |
 | Brush | `B` | Soft round brush with size, opacity and hardness; `[` / `]` change size |
+| Clone Stamp | `S` | `Alt+click` sets the source, then paint to copy pixels from it; strokes stay lined up with the source |
+| Dodge / Burn | `O` | Dodge lightens, Burn darkens, with size and strength controls |
 | Eraser | `E` | Erases the active layer to transparency |
 | Paint Bucket | `K` | Contiguous flood fill with adjustable tolerance |
 | Gradient | `G` | Linear foreground → background gradient |
@@ -43,14 +47,35 @@ target\release\sable.exe
 | Hand | `H` | Pan; or hold `Space` with any tool |
 | Zoom | `Z` | Click to zoom in, `Alt+click` to zoom out |
 
+Selections are now full pixel masks: marching-ants outlines follow any shape,
+and every tool, fill and filter respects the selected pixels. **Fill with
+Foreground** and **Fill with Background** fill the selection in one action, and
+**Stroke Selection** draws an outline around it (width, opacity and colour).
+
 **Layers** — add, duplicate, delete, reorder, rename (double-click), toggle
 visibility, opacity, 8 blend modes (Normal, Multiply, Screen, Overlay, Darken,
-Lighten, Add, Difference) and Merge Down.
+Lighten, Add, Difference), Merge Down and Merge Visible.
 
-**Image adjustments** — Desaturate, Invert, Brightness & Contrast, Gaussian
-Blur, Unsharp Mask, Add Noise, Vignette, Pixelate, Threshold, Posterize. All
-adjustable filters offer a live preview and can be cancelled. Crop to Selection,
-Image Size, Flatten, flips and 90° rotations are also in the Image menu.
+**History** — the sidebar lists every step by name (including "Initial state");
+click any entry to jump back or forward, or use `Ctrl+Z` / `Ctrl+Shift+Z`.
+
+**Transform** — Free Transform (`Ctrl+T`) scales and rotates the active layer or
+selection with live preview: width/height percentages, a rotation angle, and a
+"link proportions" toggle.
+
+**Image menu** — Desaturate, Invert, Auto Contrast, Levels…, Curves…,
+Hue/Saturation…, Brightness & Contrast…, Crop to Selection, Image Size…,
+Canvas Size… (grow or shrink around one of nine anchors), Flatten Image, flips
+and 90° rotations.
+
+**Filter menu** — Gaussian Blur, Unsharp Mask, Add Noise, Emboss, Find Edges,
+Vignette, Pixelate, Threshold and Posterize, all with live preview and cancel.
+
+**Adjustment dialogs** — Levels and Hue/Saturation include a live histogram; the
+Curves dialog has an interactive tone curve (click to add a point, drag to
+shape it, double-click to remove it) drawn over the image histogram. Levels
+offers input black/white, gamma and output black/white; Hue/Saturation offers
+hue, saturation and lightness.
 
 **Colours** — a monochrome 11-step ramp; `X` swaps foreground/background, `D`
 resets them to black and white.
@@ -75,6 +100,11 @@ pans), actual size, a guides overlay, and a live zoom readout.
 | Select All / Deselect / Invert Selection | `Ctrl+A` / `Ctrl+D` / `Ctrl+Shift+I` |
 | Cut / Copy / Paste as new layer | `Ctrl+X` / `Ctrl+C` / `Ctrl+V` |
 | Clear selected pixels | `Delete` / `Backspace` |
+| Fill with foreground / background | `Ctrl+Shift+Delete` / `Ctrl+Shift+Backspace` |
+| Stroke selection (2 px outline) | `Ctrl+Shift+Enter` |
+| Free Transform | `Ctrl+T` |
+| New layer | `Ctrl+Shift+N` |
+| Tools | `V M L W B S O E K G U T I H Z` |
 | Zoom in / out / Fit / 100 % | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` / `Ctrl+1` |
 | Swap / reset colours | `X` / `D` |
 | Brush size | `[` / `]` |
@@ -83,16 +113,16 @@ pans), actual size, a guides overlay, and a live zoom readout.
 
 | File | Purpose |
 | --- | --- |
-| `src/main.rs` | Window creation (undecorated, rounded, auto-fitted to the monitor) |
+| `src/main.rs` | Window creation (native title bar, auto-fitted to the monitor) |
 | `src/theme.rs` | Monochrome palette and rounded egui styling |
 | `src/platform.rs` | Platform touches: Windows 11 rounded corners / dark frame, window fit |
-| `src/doc.rs` | Document model: layers, blend modes, selections, undo/redo history |
-| `src/ops.rs` | Pixel operations: brush, line, bucket, gradient, SDF shapes, text |
-| `src/filters.rs` | Adjustments and filters (selection-aware) |
+| `src/doc.rs` | Document model: layers, blend modes, pixel-mask selections, labelled undo/redo history |
+| `src/ops.rs` | Pixel operations: brush, clone, dodge/burn, line, bucket, gradient, SDF shapes, text, stroke, transform |
+| `src/filters.rs` | Adjustments and filters (selection-aware), Levels, Curves, Hue/Saturation |
 | `src/project.rs` | `.sbl` project format and image export |
 | `src/icons.rs` | Hand-drawn vector icon set |
 | `src/app.rs` | Editor state machine: tools, drags, layers, files, clipboard |
-| `src/ui.rs` | Top-level frame, title bar, shortcuts, canvas painting and overlays |
+| `src/ui.rs` | Top-level frame, header, shortcuts, canvas painting and overlays |
 | `src/panels.rs` | Options bar, status bar, side panels, menus and dialogs |
 
 ## Limits
