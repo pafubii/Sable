@@ -263,7 +263,23 @@ pub fn is_light() -> bool {
 // Saved preference
 // ---------------------------------------------------------------------------
 
+/// Where the appearance preference lives, following each platform's convention:
+/// `%APPDATA%\Sable\settings.ini` on Windows,
+/// `~/Library/Application Support/Sable/settings.ini` on macOS and
+/// `$XDG_CONFIG_HOME/sable/settings.ini` (or `~/.config/sable/settings.ini`) on Linux.
 fn settings_path() -> Option<std::path::PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(home) = std::env::var_os("HOME") {
+            return Some(
+                std::path::PathBuf::from(home)
+                    .join("Library")
+                    .join("Application Support")
+                    .join("Sable")
+                    .join("settings.ini"),
+            );
+        }
+    }
     if let Some(dir) = std::env::var_os("APPDATA") {
         return Some(std::path::PathBuf::from(dir).join("Sable").join("settings.ini"));
     }

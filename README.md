@@ -16,9 +16,19 @@ as its own `.sbl` files.
 
 ## Download
 
-Grab the ready-to-run Windows build from the
+Grab the build for your system from the
 [latest release](https://github.com/pafubii/sable/releases/latest):
-`sable.exe` is a single file with no installer and no dependencies.
+
+| Platform | File | How to run |
+| --- | --- | --- |
+| Windows 10 / 11 | `sable.exe` | A single file with no installer and no dependencies — just run it. |
+| Linux x86_64 | `sable-linux-x86_64.tar.gz` | Extract and run `./sable`. Needs a desktop with X11 or Wayland and OpenGL; file dialogs use `xdg-desktop-portal` (installed on stock GNOME, KDE, Xfce and most other desktops). A `sable.desktop` launcher is in the archive. |
+| macOS 11+ (Apple Silicon and Intel) | `sable-macos-universal.zip` | Unzip and move `Sable.app` to Applications. The app is not notarised, so the first time right-click it and choose **Open** (or allow it under System Settings → Privacy & Security). |
+
+All three are built from the same source by GitHub Actions on each platform's
+own runner (see `.github/workflows/build.yml`), so every release carries all
+three files. The macOS app is a universal binary; shortcuts use the Command key
+and menus show the Mac glyphs (⌘Z, ⇧⌘Z, ⌥⌫…).
 
 ## Running from source
 
@@ -26,11 +36,18 @@ Grab the ready-to-run Windows build from the
 cargo run --release
 ```
 
-or launch the built binary directly:
+or launch the built binary directly (`target\release\sable.exe` on Windows,
+`target/release/sable` on Linux and macOS).
 
+On Linux the build needs a few development packages (Debian / Ubuntu names):
+
+```bash
+sudo apt-get install libxkbcommon-dev libwayland-dev libxcb-render0-dev libxcb-shape0-dev \
+  libxcb-xfixes0-dev libxrandr-dev libxi-dev libxcursor-dev libgl1-mesa-dev libegl1-mesa-dev
+cargo build --release
 ```
-target\release\sable.exe
-```
+
+On macOS, install the Xcode command-line tools and run `cargo build --release`.
 
 ## Features
 
@@ -120,6 +137,9 @@ appearance switch.
 
 ## Keyboard shortcuts
 
+On macOS use ⌘ wherever the table says `Ctrl` and ⌥ where it says `Alt`; the
+menus and tooltips show the Mac glyphs automatically.
+
 | Action | Shortcut |
 | --- | --- |
 | New / Open / Save / Save As | `Ctrl+N` / `Ctrl+O` / `Ctrl+S` / `Ctrl+Shift+S` |
@@ -143,7 +163,9 @@ appearance switch.
 | --- | --- |
 | `src/main.rs` | Window creation (native title bar, auto-fitted to the monitor) |
 | `src/theme.rs` | Runtime Dark / Light monochrome palettes, saved preference and rounded egui styling |
-| `src/platform.rs` | Platform touches: Windows 11 rounded corners, title bar dark/light caption colours, window fit |
+| `src/platform.rs` | Platform touches: title bar dark/light appearance (Windows DWM, macOS / Wayland window theme), window fit, Mac shortcut glyphs |
+| `packaging/` | Linux `.desktop` launcher and macOS `Info.plist` |
+| `.github/workflows/build.yml` | Builds Windows, Linux and macOS binaries on native runners and attaches them to tagged releases |
 | `src/doc.rs` | Document model: layers, blend modes, pixel-mask selections, labelled undo/redo history |
 | `src/ops.rs` | Pixel operations: brush, clone, dodge/burn, line, bucket, gradient, SDF shapes, text, stroke, transform |
 | `src/filters.rs` | Adjustments and filters (selection-aware), Levels, Curves, Hue/Saturation |
@@ -159,4 +181,7 @@ appearance switch.
 
 Canvases up to 8192 px per side and 30 megapixels, at most 128 layers. Undo
 history keeps 60 steps within a ~512 MB budget. Text rendering uses a system
-font (Segoe UI, Arial, Helvetica, DejaVu Sans or Liberation Sans).
+font (Segoe UI, Arial, Helvetica, DejaVu Sans, Liberation Sans or Noto Sans).
+The appearance preference is stored in `%APPDATA%\Sable\settings.ini` on
+Windows, `~/Library/Application Support/Sable/settings.ini` on macOS and
+`~/.config/sable/settings.ini` on Linux.

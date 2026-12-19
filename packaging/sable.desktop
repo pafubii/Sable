@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Sable
+GenericName=Image Editor
+Comment=Lightweight monochrome image editor
+Exec=sable
+Icon=sable
+Terminal=false
+Categories=Graphics;RasterGraphics;
+MimeType=image/png;image/jpeg;image/bmp;image/gif;image/tiff;image/webp;image/x-xcf;image/vnd.adobe.photoshop;
+StartupWMClass=sable

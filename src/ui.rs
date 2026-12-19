@@ -11,6 +11,7 @@ use crate::app::{Dialog, Drag, MenuId, Pending, Sable, Tool};
 use crate::doc::{SelShape, Selection};
 use crate::icons::{paint_icon, Icon};
 use crate::panels;
+use crate::platform::shortcut_label;
 use crate::theme;
 
 impl eframe::App for Sable {
@@ -20,7 +21,7 @@ impl eframe::App for Sable {
         if self.styled_theme != theme::current() {
             self.styled_theme = theme::current();
             theme::install(ctx);
-            crate::platform::set_titlebar_light(frame, theme::is_light());
+            crate::platform::set_titlebar_light(ctx, frame, theme::is_light());
         }
         if !self.window_fitted {
             self.window_fitted = true;
@@ -341,31 +342,31 @@ impl Sable {
             egui::UiBuilder::new().max_rect(rect).layout(Layout::right_to_left(Align::Center)),
         );
         right.add_space(12.0);
-        if panels::icon_button(&mut right, Icon::Export, 32.0, false, "Export flattened image  (Ctrl+Shift+E)").clicked() {
+        if panels::icon_button(&mut right, Icon::Export, 32.0, false, &shortcut_label("Export flattened image  (Ctrl+Shift+E)")).clicked() {
             self.export_dialog();
         }
-        if panels::icon_button(&mut right, Icon::Save, 32.0, false, "Save project  (Ctrl+S)").clicked() {
+        if panels::icon_button(&mut right, Icon::Save, 32.0, false, &shortcut_label("Save project  (Ctrl+S)")).clicked() {
             self.save_project();
         }
-        if panels::icon_button(&mut right, Icon::Open, 32.0, false, "Open image or project  (Ctrl+O)").clicked() {
+        if panels::icon_button(&mut right, Icon::Open, 32.0, false, &shortcut_label("Open image or project  (Ctrl+O)")).clicked() {
             self.confirm_if_dirty(Pending::Open);
         }
-        if panels::icon_button(&mut right, Icon::New, 32.0, false, "New image  (Ctrl+N)").clicked() {
+        if panels::icon_button(&mut right, Icon::New, 32.0, false, &shortcut_label("New image  (Ctrl+N)")).clicked() {
             self.confirm_if_dirty(Pending::New);
         }
         right.add_space(2.0);
         panels::vsep(&mut right);
         right.add_space(2.0);
         let redo_tip = match self.history.redo_label() {
-            Some(l) => format!("Redo: {l}  (Ctrl+Shift+Z)"),
-            None => "Redo  (Ctrl+Shift+Z)".to_string(),
+            Some(l) => shortcut_label(&format!("Redo: {l}  (Ctrl+Shift+Z)")),
+            None => shortcut_label("Redo  (Ctrl+Shift+Z)"),
         };
         if panels::icon_button(&mut right, Icon::Redo, 32.0, false, &redo_tip).clicked() {
             self.redo();
         }
         let undo_tip = match self.history.undo_label() {
-            Some(l) => format!("Undo: {l}  (Ctrl+Z)"),
-            None => "Undo  (Ctrl+Z)".to_string(),
+            Some(l) => shortcut_label(&format!("Undo: {l}  (Ctrl+Z)")),
+            None => shortcut_label("Undo  (Ctrl+Z)"),
         };
         if panels::icon_button(&mut right, Icon::Undo, 32.0, false, &undo_tip).clicked() {
             self.undo();

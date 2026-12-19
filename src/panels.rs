@@ -13,6 +13,7 @@ use crate::app::{ColorSlot, Dialog, MenuId, Pending, Sable, Tool};
 use crate::doc::{BlendMode, Document, MAX_DIM};
 use crate::filters::FilterKind;
 use crate::icons::{paint_icon, Icon};
+use crate::platform::shortcut_label;
 use crate::theme;
 
 // ---------------------------------------------------------------------------
@@ -287,7 +288,7 @@ fn menu_item(ui: &mut Ui, icon: Option<Icon>, label: &str, shortcut: &str, enabl
         painter.text(
             pos2(rect.right() - 12.0, rect.center().y),
             Align2::RIGHT_CENTER,
-            shortcut,
+            shortcut_label(shortcut),
             FontId::proportional(11.5),
             theme::text_faint(),
         );
@@ -429,7 +430,7 @@ impl Sable {
         let mut right = ui.new_child(
             UiBuilder::new().max_rect(rect).layout(Layout::right_to_left(Align::Center)),
         );
-        if icon_button(&mut right, Icon::Fit, 24.0, self.fit_mode, "Fit to window  (Ctrl+0)").clicked() {
+        if icon_button(&mut right, Icon::Fit, 24.0, self.fit_mode, &shortcut_label("Fit to window  (Ctrl+0)")).clicked() {
             self.fit_view();
         }
         let zoom_txt = format!("{:.0}%", self.zoom * 100.0);
@@ -445,14 +446,14 @@ impl Sable {
             FontId::monospace(11.5),
             if zh { theme::white() } else { theme::text() },
         );
-        if zresp.on_hover_text("Zoom percentage — click for actual size  (Ctrl+1)").clicked() {
+        if zresp.on_hover_text(shortcut_label("Zoom percentage — click for actual size  (Ctrl+1)")).clicked() {
             self.set_zoom(1.0);
             self.pan = Vec2::ZERO;
         }
-        if icon_button(&mut right, Icon::Plus, 24.0, false, "Zoom in  (Ctrl+=)").clicked() {
+        if icon_button(&mut right, Icon::Plus, 24.0, false, &shortcut_label("Zoom in  (Ctrl+=)")).clicked() {
             self.zoom_step(1.25);
         }
-        if icon_button(&mut right, Icon::Minus, 24.0, false, "Zoom out  (Ctrl+-)").clicked() {
+        if icon_button(&mut right, Icon::Minus, 24.0, false, &shortcut_label("Zoom out  (Ctrl+-)")).clicked() {
             self.zoom_step(0.8);
         }
         right.add_space(4.0);
@@ -505,8 +506,8 @@ impl Sable {
                     Tool::Brush => "Foreground color. Click a swatch on the right to change it.".to_string(),
                     Tool::Eraser => "Erases the active layer to transparency".to_string(),
                     _ => match self.clone_src {
-                        Some((x, y)) => format!("Clone source: {x:.0}, {y:.0}  ·  Alt+click to move it"),
-                        None => "Alt+click a clean area to set the clone source, then paint".to_string(),
+                        Some((x, y)) => shortcut_label(&format!("Clone source: {x:.0}, {y:.0}  ·  Alt+click to move it")),
+                        None => shortcut_label("Alt+click a clean area to set the clone source, then paint"),
                     },
                 };
                 bar.label(RichText::new(tip).size(12.0).color(theme::text_dim()));
@@ -523,13 +524,13 @@ impl Sable {
                 bar.label(RichText::new("Paints over midtones with a soft round brush").size(12.0).color(theme::text_dim()));
             }
             Tool::Lasso => {
-                if text_chip(&mut bar, "Select All").on_hover_text("Ctrl+A").clicked() {
+                if text_chip(&mut bar, "Select All").on_hover_text(shortcut_label("Ctrl+A")).clicked() {
                     self.select_all();
                 }
-                if text_chip(&mut bar, "Deselect").on_hover_text("Ctrl+D").clicked() {
+                if text_chip(&mut bar, "Deselect").on_hover_text(shortcut_label("Ctrl+D")).clicked() {
                     self.deselect();
                 }
-                if text_chip(&mut bar, "Invert").on_hover_text("Ctrl+Shift+I").clicked() {
+                if text_chip(&mut bar, "Invert").on_hover_text(shortcut_label("Ctrl+Shift+I")).clicked() {
                     self.invert_selection();
                 }
                 bar.add_space(4.0);
@@ -543,10 +544,10 @@ impl Sable {
                     self.wand_contiguous = contig == 0;
                 }
                 bar.add_space(6.0);
-                if text_chip(&mut bar, "Deselect").on_hover_text("Ctrl+D").clicked() {
+                if text_chip(&mut bar, "Deselect").on_hover_text(shortcut_label("Ctrl+D")).clicked() {
                     self.deselect();
                 }
-                if text_chip(&mut bar, "Invert").on_hover_text("Ctrl+Shift+I").clicked() {
+                if text_chip(&mut bar, "Invert").on_hover_text(shortcut_label("Ctrl+Shift+I")).clicked() {
                     self.invert_selection();
                 }
             }
@@ -600,13 +601,13 @@ impl Sable {
                 );
             }
             Tool::RectSelect | Tool::EllipseSelect => {
-                if text_chip(&mut bar, "Select All").on_hover_text("Ctrl+A").clicked() {
+                if text_chip(&mut bar, "Select All").on_hover_text(shortcut_label("Ctrl+A")).clicked() {
                     self.select_all();
                 }
-                if text_chip(&mut bar, "Deselect").on_hover_text("Ctrl+D").clicked() {
+                if text_chip(&mut bar, "Deselect").on_hover_text(shortcut_label("Ctrl+D")).clicked() {
                     self.deselect();
                 }
-                if text_chip(&mut bar, "Invert").on_hover_text("Ctrl+Shift+I").clicked() {
+                if text_chip(&mut bar, "Invert").on_hover_text(shortcut_label("Ctrl+Shift+I")).clicked() {
                     self.invert_selection();
                 }
                 bar.add_space(4.0);
@@ -632,7 +633,7 @@ impl Sable {
             }
             Tool::Zoom => {
                 bar.label(
-                    RichText::new("Click to zoom in · Alt+click to zoom out · Ctrl+scroll anywhere on the canvas")
+                    RichText::new(shortcut_label("Click to zoom in · Alt+click to zoom out · Ctrl+scroll anywhere on the canvas"))
                         .size(12.0)
                         .color(theme::text_dim()),
                 );
